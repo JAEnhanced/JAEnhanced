@@ -136,6 +136,8 @@ if(BuildSPEngine OR BuildJK2SPEngine)
 
 		"${SPDir}/client/cl_cgame.cpp"
 		"${SPDir}/client/cl_cin.cpp"
+		"${SPDir}/client/cl_cin_theora.cpp"
+		"${SPDir}/client/cl_cin_theora.h"
 		"${SPDir}/client/cl_console.cpp"
 		"${SPDir}/client/cl_input.cpp"
 		"${SPDir}/client/cl_keys.cpp"
@@ -391,6 +393,10 @@ if(BuildSPEngine OR BuildJK2SPEngine)
     # Transparently use either bundled or system zlib.
     list(APPEND SPEngineIncludeDirectories ${ZLIB_INCLUDE_DIR})
     list(APPEND SPEngineLibraries          ${ZLIB_LIBRARIES})
+
+    # Theora cinematics with bundled libtheora, libvorbis and libogg.
+    list(APPEND SPEngineIncludeDirectories ${THEORA_INCLUDE_DIRS} ${VORBIS_INCLUDE_DIRS} ${OGG_INCLUDE_DIRS})
+    list(APPEND SPEngineLibraries          ${THEORA_LIBRARIES} ${VORBIS_LIBRARIES} ${OGG_LIBRARIES})
 
 	# project macro so we can invoke it twice: for jk2 and for ja
 	function(add_sp_project ProjectName Label SPDirName InstallDir Component)

@@ -42,6 +42,7 @@ along with this program; if not, see <http://www.gnu.org/licenses/>.
 #include "client.h"
 #include "client_ui.h"	// CHC
 #include "snd_local.h"
+#include "cl_cin_theora.h"
 #include "qcommon/stringed_ingame.h"
 
 #define MAXSIZE				8
@@ -83,13 +84,18 @@ static	unsigned short		vq2[256*16*4];
 static	unsigned short		vq4[256*64*4];
 static	unsigned short		vq8[256*256*4];
 
+// The buffers are sized from the RoQ being played instead of a fixed 512x512, grow to fit the largest RoQ played so far and
+// are shared by all handles, since only one RoQ decodes at a time
 typedef struct {
-	byte				linbuf[DEFAULT_CIN_WIDTH*DEFAULT_CIN_HEIGHT*4*2];
-	byte				file[65536];
+	byte				*linbuf;		// current and previous frame
+	size_t				linbufSize;
+	byte				*file;			// one chunk plus the header of the next
+	size_t				fileSize;
 	short				sqrTable[256];
 
 	int					mcomp[256];
-	byte				*qStatus[2][32768];
+	byte				**qStatus[2];
+	size_t				qStatusSize;
 
 	long				oldXOff, oldYOff, oldysize, oldxsize;
 
@@ -136,6 +142,7 @@ typedef struct {
 	long				drawX, drawY;
 	sfxHandle_t	hSFX;	// 0 = none
 	qhandle_t		hCRAWLTEXT;	// 0 = none
+	cinTheora_t		*theora;	// NULL = RoQ
 } cin_cache;
 
 static cinematics_t		cin;
@@ -169,6 +176,129 @@ static int CIN_HandleForVideo(void) {
 	}
 	Com_Error( ERR_DROP, "CIN_HandleForVideo: none free" );
 	return -1;
+}
+
+static void *CIN_GrowBuffer( void *buf, size_t *size, size_t needed ) {
+	if ( needed <= *size ) {
+		return buf;
+	}
+	if ( buf ) {
+		Z_Free( buf );
+	}
+	*size = needed;
+	return Z_Malloc( (int)needed, TAG_TEMP_WORKSPACE, qtrue );
+}
+
+static void CIN_GrowFileBuffer( size_t needed ) {
+	cin.file = (byte *)CIN_GrowBuffer( cin.file, &cin.fileSize, needed );
+}
+
+// Quad pointers setupQuad makes for an xsize x ysize frame, including the NULL entries that end the list
+static size_t CIN_NumQuadCels( void ) {
+	size_t numQuadCels;
+
+	numQuadCels  = ((size_t)cinTable[currentHandle].xsize*cinTable[currentHandle].ysize) / (16);
+	numQuadCels += numQuadCels/4;
+	numQuadCels += 64;							  // for overflow
+
+	return numQuadCels;
+}
+
+static void CIN_GrowFrameBuffers( void ) {
+	const size_t	linbufSize = (size_t)cinTable[currentHandle].screenDelta * 2;
+	const size_t	numQuadCels = CIN_NumQuadCels();
+	byte			*oldLinbuf = cin.linbuf;
+	size_t			qStatusSize;
+	int				i;
+
+	if ( linbufSize > cin.linbufSize ) {
+		cin.linbuf = (byte *)CIN_GrowBuffer( cin.linbuf, &cin.linbufSize, linbufSize );
+
+		// other handles still show their last frame from the shared buffer
+		for ( i = 0 ; i < MAX_VIDEO_HANDLES ; i++ ) {
+			if ( oldLinbuf && cinTable[i].buf ) {
+				cinTable[i].buf = cin.linbuf + (cinTable[i].buf - oldLinbuf);
+			}
+		}
+	}
+
+	// both lists are always the same size
+	qStatusSize = cin.qStatusSize;
+	cin.qStatus[0] = (byte **)CIN_GrowBuffer( cin.qStatus[0], &qStatusSize, numQuadCels * sizeof(byte *) );
+	cin.qStatus[1] = (byte **)CIN_GrowBuffer( cin.qStatus[1], &cin.qStatusSize, numQuadCels * sizeof(byte *) );
+
+	// the quad pointers point into linbuf, so make setupQuad rebuild them
+	cin.oldxsize = cin.oldysize = 0;
+}
+
+static void CIN_TheoraName( const char *roqName, char *ogvName, int size ) {
+	COM_StripExtension( roqName, ogvName, size );
+	Q_strcat( ogvName, size, ".ogv" );
+}
+
+// a Theora .ogv of the same name plays instead of the RoQ
+static qboolean CIN_TheoraStart( void ) {
+	char	ogvName[MAX_OSPATH];
+	int		size;
+
+	CIN_TheoraName( cinTable[currentHandle].fileName, ogvName, sizeof( ogvName ) );
+	size = FS_FOpenFileRead( ogvName, &cinTable[currentHandle].iFile, qtrue );
+	if ( size <= 0 ) {
+		return qfalse;
+	}
+
+	cinTable[currentHandle].theora = CIN_TheoraOpen( ogvName, cinTable[currentHandle].iFile, size, cls.glconfig.maxTextureSize );
+	if ( !cinTable[currentHandle].theora ) {
+		FS_FCloseFile( cinTable[currentHandle].iFile );
+		cinTable[currentHandle].iFile = 0;
+		return qfalse;
+	}
+
+	cinTable[currentHandle].ROQSize = size;
+	return qtrue;
+}
+
+static void CIN_TheoraStop( void ) {
+	if ( cinTable[currentHandle].theora ) {
+		CIN_TheoraClose( cinTable[currentHandle].theora );
+		cinTable[currentHandle].theora = NULL;
+		cinTable[currentHandle].buf = NULL;		// it was the Theora frame
+	}
+}
+
+static void CIN_TheoraReset( void ) {
+	char	ogvName[MAX_OSPATH];
+	int		size;
+
+	CIN_TheoraName( cinTable[currentHandle].fileName, ogvName, sizeof( ogvName ) );
+	FS_FCloseFile( cinTable[currentHandle].iFile );
+	size = FS_FOpenFileRead( ogvName, &cinTable[currentHandle].iFile, qtrue );
+	if ( size <= 0 || !CIN_TheoraRewind( cinTable[currentHandle].theora, ogvName, cinTable[currentHandle].iFile, size,
+			cls.glconfig.maxTextureSize ) ) {
+		cinTable[currentHandle].looping = qfalse;
+		cinTable[currentHandle].status = FMV_EOF;
+		return;
+	}
+
+	cinTable[currentHandle].startTime = cinTable[currentHandle].lastTime = Sys_Milliseconds()*com_timescale->value;
+	cinTable[currentHandle].status = FMV_LOOPED;
+}
+
+static void CIN_TheoraRun( void ) {
+	qboolean	newFrame;
+	int			width, height;
+
+	if ( !CIN_TheoraUpdate( cinTable[currentHandle].theora, cinTable[currentHandle].lastTime - cinTable[currentHandle].startTime,
+			cinTable[currentHandle].silent, &newFrame ) ) {
+		cinTable[currentHandle].status = cinTable[currentHandle].holdAtEnd ? FMV_IDLE : FMV_EOF;
+	}
+
+	if ( newFrame ) {
+		cinTable[currentHandle].buf = CIN_TheoraFrame( cinTable[currentHandle].theora, &width, &height );
+		cinTable[currentHandle].CIN_WIDTH = cinTable[currentHandle].drawX = width;
+		cinTable[currentHandle].CIN_HEIGHT = cinTable[currentHandle].drawY = height;
+		cinTable[currentHandle].dirty = qtrue;
+	}
 }
 
 
@@ -976,9 +1106,7 @@ static void setupQuad( long xOff, long yOff )
 	numQuadCels += 64;							  // for overflow
 */
 
-	numQuadCels  = (cinTable[currentHandle].xsize*cinTable[currentHandle].ysize) / (16);
-	numQuadCels += numQuadCels/4;
-	numQuadCels += 64;							  // for overflow
+	numQuadCels = (long)CIN_NumQuadCels();
 
 	cinTable[currentHandle].onQuad = 0;
 
@@ -1003,14 +1131,26 @@ static void setupQuad( long xOff, long yOff )
 *
 ******************************************************************************/
 
-static void readQuadInfo( byte *qData )
+static qboolean readQuadInfo( byte *qData )
 {
-	if (currentHandle < 0) return;
+	unsigned int maxSize;
+
+	if (currentHandle < 0) return qfalse;
 
 	cinTable[currentHandle].xsize    = qData[0]+qData[1]*256;
 	cinTable[currentHandle].ysize    = qData[2]+qData[3]*256;
 	cinTable[currentHandle].maxsize  = qData[4]+qData[5]*256;
 	cinTable[currentHandle].minsize  = qData[6]+qData[7]*256;
+
+	// up to 512x512 always plays, as the 256x256 hack below shrinks it for cards that can't hold it
+	maxSize = Q_max( cls.glconfig.maxTextureSize, DEFAULT_CIN_WIDTH );
+	if ( !cinTable[currentHandle].xsize || !cinTable[currentHandle].ysize
+		|| cinTable[currentHandle].xsize > maxSize || cinTable[currentHandle].ysize > maxSize
+		|| (size_t)cinTable[currentHandle].xsize * cinTable[currentHandle].ysize * cinTable[currentHandle].samplesPerPixel * 2 > INT_MAX ) {
+		Com_Printf( S_COLOR_YELLOW "WARNING: can't play %s, its %ux%u frames are empty or bigger than %ux%u\n", cinTable[currentHandle].fileName,
+			cinTable[currentHandle].xsize, cinTable[currentHandle].ysize, maxSize, maxSize );
+		return qfalse;
+	}
 
 	cinTable[currentHandle].CIN_HEIGHT = cinTable[currentHandle].ysize;
 	cinTable[currentHandle].CIN_WIDTH  = cinTable[currentHandle].xsize;
@@ -1041,6 +1181,9 @@ static void readQuadInfo( byte *qData )
 			Com_Printf("HACK: approxmimating cinematic for Rage Pro or Voodoo\n");
 		}
 	}
+
+	CIN_GrowFrameBuffers();
+	return qtrue;
 }
 
 /******************************************************************************
@@ -1113,6 +1256,11 @@ static void RoQReset( void ) {
 
 	if (currentHandle < 0) return;
 
+	if ( cinTable[currentHandle].theora ) {
+		CIN_TheoraReset();
+		return;
+	}
+
 	FS_FCloseFile( cinTable[currentHandle].iFile );
 	FS_FOpenFileRead (cinTable[currentHandle].fileName, &cinTable[currentHandle].iFile, qtrue);
 	// let the background thread start reading ahead
@@ -1137,6 +1285,7 @@ static void RoQInterrupt(void)
 
 	if (currentHandle < 0) return;
 
+	CIN_GrowFileBuffer( cinTable[currentHandle].RoQFrameSize+8 );
 	FS_Read( cin.file, cinTable[currentHandle].RoQFrameSize+8, cinTable[currentHandle].iFile );
 	if ( cinTable[currentHandle].RoQPlayed >= cinTable[currentHandle].ROQSize ) {
 		if (cinTable[currentHandle].holdAtEnd==qfalse) {
@@ -1180,13 +1329,13 @@ redump:
 			decodeCodeBook( framedata, (unsigned short)cinTable[currentHandle].roq_flags );
 			break;
 		case	ZA_SOUND_MONO:
-			if (!cinTable[currentHandle].silent) {
+			if (!cinTable[currentHandle].silent && cinTable[currentHandle].RoQFrameSize*2 <= ARRAY_LEN(sbuf)) {
 				ssize = RllDecodeMonoToStereo( framedata, sbuf, cinTable[currentHandle].RoQFrameSize, 0, (unsigned short)cinTable[currentHandle].roq_flags);
                 S_RawSamples( ssize, 22050, 2, 1, (byte *)sbuf, s_volume->value, qtrue );
 			}
 			break;
 		case	ZA_SOUND_STEREO:
-			if (!cinTable[currentHandle].silent) {
+			if (!cinTable[currentHandle].silent && cinTable[currentHandle].RoQFrameSize <= ARRAY_LEN(sbuf)) {
 				if (cinTable[currentHandle].numQuads == -1) {
 					S_Update();
 					s_rawend = s_soundtime;
@@ -1197,7 +1346,10 @@ redump:
 			break;
 		case	ROQ_QUAD_INFO:
 			if (cinTable[currentHandle].numQuads == -1) {
-				readQuadInfo( framedata );
+				if ( !readQuadInfo( framedata ) ) {
+					cinTable[currentHandle].status = FMV_EOF;
+					return;
+				}
 				setupQuad( 0, 0 );
 				cinTable[currentHandle].startTime = cinTable[currentHandle].lastTime = Sys_Milliseconds()*com_timescale->value;
 			}
@@ -1239,8 +1391,8 @@ redump:
 	cinTable[currentHandle].roqF0		 = (signed char)framedata[7];
 	cinTable[currentHandle].roqF1		 = (signed char)framedata[6];
 
-	if (cinTable[currentHandle].RoQFrameSize>65536||cinTable[currentHandle].roq_id==0x1084) {
-		Com_DPrintf("roq_size>65536||roq_id==0x1084\n");
+	if (cinTable[currentHandle].RoQFrameSize>(unsigned)cinTable[currentHandle].ROQSize||cinTable[currentHandle].roq_id==0x1084) {
+		Com_DPrintf("roq_size>file size||roq_id==0x1084\n");
 		cinTable[currentHandle].status = FMV_EOF;
 		if (cinTable[currentHandle].looping) {
 			RoQReset();
@@ -1288,7 +1440,7 @@ static void RoQ_init( void )
 	cinTable[currentHandle].RoQFrameSize	= cin.file[10] + cin.file[11]*256 + cin.file[12]*65536;
 	cinTable[currentHandle].roq_flags	= cin.file[14] + cin.file[15]*256;
 
-	if (cinTable[currentHandle].RoQFrameSize > 65536 || !cinTable[currentHandle].RoQFrameSize) {
+	if (cinTable[currentHandle].RoQFrameSize > (unsigned)cinTable[currentHandle].ROQSize || !cinTable[currentHandle].RoQFrameSize) {
 		return;
 	}
 
@@ -1314,6 +1466,7 @@ static void RoQShutdown( void ) {
 //			assert( 0 && "ROQ handle leak-prevention WAS needed!");
 			FS_FCloseFile( cinTable[currentHandle].iFile );
 			cinTable[currentHandle].iFile = 0;
+			CIN_TheoraStop();
 			if (cinTable[currentHandle].hSFX) {
 				S_CIN_StopSound( cinTable[currentHandle].hSFX );
 			}
@@ -1331,6 +1484,7 @@ static void RoQShutdown( void ) {
 	if (cinTable[currentHandle].iFile) {
 		FS_FCloseFile( cinTable[currentHandle].iFile );
 		cinTable[currentHandle].iFile = 0;
+		CIN_TheoraStop();
 		if (cinTable[currentHandle].hSFX) {
 			S_CIN_StopSound( cinTable[currentHandle].hSFX );
 		}
@@ -1372,6 +1526,7 @@ e_status CIN_StopCinematic(int handle) {
 			FS_FCloseFile( cinTable[currentHandle].iFile );
 			cinTable[currentHandle].iFile = 0;
 			cinTable[currentHandle].fileName[0] = 0;
+			CIN_TheoraStop();
 			if (cinTable[currentHandle].hSFX) {
 				S_CIN_StopSound( cinTable[currentHandle].hSFX );
 			}
@@ -1406,7 +1561,8 @@ e_status CIN_RunCinematic (int handle)
 
 	if (handle < 0 || handle>= MAX_VIDEO_HANDLES || cinTable[handle].status == FMV_EOF) return FMV_EOF;
 
-	if (cin.currentHandle != handle) {
+	// Theora handles have their own decoder, RoQ ones share one
+	if (cin.currentHandle != handle && !cinTable[handle].theora) {
 		currentHandle = handle;
 		cin.currentHandle = currentHandle;
 		cinTable[currentHandle].status = FMV_EOF;
@@ -1434,10 +1590,16 @@ e_status CIN_RunCinematic (int handle)
 	if (cinTable[currentHandle].shader && (abs(thisTime - (double)cinTable[currentHandle].lastTime))>100) {
 		cinTable[currentHandle].startTime += thisTime - cinTable[currentHandle].lastTime;
 	}
+	if ( cinTable[currentHandle].theora ) {
+		cinTable[currentHandle].lastTime = thisTime;
+		CIN_TheoraRun();
+	}
+
 	cinTable[currentHandle].tfps = ((((Sys_Milliseconds()*com_timescale->value) - cinTable[currentHandle].startTime)*cinTable[currentHandle].roqFPS)/1000);
 
 	start = cinTable[currentHandle].startTime;
-	while(  (cinTable[currentHandle].tfps != cinTable[currentHandle].numQuads)
+	while(  !cinTable[currentHandle].theora
+		&& (cinTable[currentHandle].tfps != cinTable[currentHandle].numQuads)
 		&& (cinTable[currentHandle].status == FMV_PLAY) )
 	{
 		RoQInterrupt();
@@ -1497,7 +1659,12 @@ int CIN_PlayCinematic( const char *arg, int x, int y, int w, int h, int systemBi
 
 	Com_DPrintf("CIN_PlayCinematic( %s )\n", arg);
 
-	memset(&cin, 0, sizeof(cinematics_t) );
+	// reset the decoder but keep the buffers, which only ever grow
+	cin.oldXOff = cin.oldYOff = cin.oldxsize = cin.oldysize = 0;
+	if ( cin.linbuf ) {
+		memset( cin.linbuf, 0, cin.linbufSize );
+	}
+	CIN_GrowFileBuffer( 65536 );
 	currentHandle = CIN_HandleForVideo();
 
 	cin.currentHandle = currentHandle;
@@ -1505,7 +1672,10 @@ int CIN_PlayCinematic( const char *arg, int x, int y, int w, int h, int systemBi
 	Q_strncpyz(cinTable[currentHandle].fileName, name, MAX_OSPATH);
 
 	cinTable[currentHandle].ROQSize = 0;
-	cinTable[currentHandle].ROQSize = FS_FOpenFileRead (cinTable[currentHandle].fileName, &cinTable[currentHandle].iFile, qtrue);
+	cinTable[currentHandle].theora = NULL;
+	if ( !CIN_TheoraStart() ) {
+		cinTable[currentHandle].ROQSize = FS_FOpenFileRead (cinTable[currentHandle].fileName, &cinTable[currentHandle].iFile, qtrue);
+	}
 
 	if (cinTable[currentHandle].ROQSize<=0) {
 		Com_Printf(S_COLOR_RED"ERROR: playCinematic: %s not found!\n", arg);
@@ -1548,14 +1718,24 @@ int CIN_PlayCinematic( const char *arg, int x, int y, int w, int h, int systemBi
 		cinTable[currentHandle].playonwalls = cl_inGameVideo->integer;
 	}
 
-	initRoQ();
+	if ( cinTable[currentHandle].theora ) {
+		cinTable[currentHandle].startTime = cinTable[currentHandle].lastTime = Sys_Milliseconds()*com_timescale->value;
+		if (cinTable[currentHandle].hSFX) {
+			S_StartLocalSound(cinTable[currentHandle].hSFX, CHAN_AUTO);
+		}
+		RoQID = 0x1084;	// no RoQ header to check
+	} else {
+		initRoQ();
 
-	FS_Read (cin.file, 16, cinTable[currentHandle].iFile);
+		FS_Read (cin.file, 16, cinTable[currentHandle].iFile);
 
-	RoQID = (unsigned short)(cin.file[0]) + (unsigned short)(cin.file[1])*256;
+		RoQID = (unsigned short)(cin.file[0]) + (unsigned short)(cin.file[1])*256;
+		if (RoQID == 0x1084) {
+			RoQ_init();
+		}
+	}
 	if (RoQID == 0x1084)
 	{
-		RoQ_init();
 //		FS_Read (cin.file, cinTable[currentHandle].RoQFrameSize+8, cinTable[currentHandle].iFile);
 
 		cinTable[currentHandle].status = FMV_PLAY;
@@ -1860,7 +2040,9 @@ static void PlayCinematic(const char *arg, const char *s, qboolean qbInGame)
 	arg = &sTemp[0];
 
 	extern qboolean S_FileExists( const char *psFilename );
-	if (S_FileExists( arg ))
+	char ogvName[MAX_OSPATH];
+	CIN_TheoraName( arg, ogvName, sizeof( ogvName ) );
+	if (S_FileExists( arg ) || S_FileExists( ogvName ))
 	{
 		SCR_StopCinematic();
 		// command-line hack to avoid problems when playing intro video before app is fully setup...

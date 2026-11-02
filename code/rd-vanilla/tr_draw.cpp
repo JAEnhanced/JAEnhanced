@@ -31,7 +31,7 @@ along with this program; if not, see <http://www.gnu.org/licenses/>.
 =============
 RE_StretchRaw
 
-Stretches a raw 32 bit power of 2 bitmap image over the given screen rectangle.
+Stretches a raw 32 bit bitmap image over the given screen rectangle.
 Used for cinematics.
 =============
 */
@@ -56,12 +56,6 @@ void RE_StretchRaw (int x, int y, int w, int h, int cols, int rows, const byte *
 	int start, end;
 	start = end = 0;	// only to stop compiler whining, don't need to be initialised
 #endif
-	// make sure rows and cols are powers of 2
-	if ( (cols&(cols-1)) || (rows&(rows-1)) )
-	{
-		Com_Error (ERR_DROP, "Draw_StretchRaw: size not a power of 2: %i by %i", cols, rows);
-	}
-
 	GL_Bind( tr.scratchImage[iClient] );
 
 	// if the scratchImage isn't in the format we want, specify it as a new texture...

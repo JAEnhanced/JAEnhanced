@@ -635,6 +635,13 @@ if(JAEOpenAL AND UseInternalOpenAL)
 	endif()
 endif()
 
+# Always use bundled libogg, libvorbis and libtheora for Theora cinematics
+# (sets {OGG,VORBIS,THEORA}_{LIBRARIES,INCLUDE_DIRS})
+if(BuildSPEngine OR BuildJK2SPEngine)
+	add_subdirectory(lib/libogg)
+	add_subdirectory(lib/libvorbis)
+	add_subdirectory(lib/libtheora)
+endif()
 
 # Add projects
 add_subdirectory(${SPDir})
