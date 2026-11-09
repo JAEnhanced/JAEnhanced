@@ -37,3 +37,6 @@ qboolean	CIN_TheoraUpdate( cinTheora_t *tc, int msec, qboolean silent, qboolean 
 
 // the last decoded frame as RGBA
 byte		*CIN_TheoraFrame( cinTheora_t *tc, int *width, int *height );
+
+// width / height of the picture as it should be shown
+float		CIN_TheoraAspect( cinTheora_t *tc );

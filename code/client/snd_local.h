@@ -191,6 +191,7 @@ extern	dma_t	dma;
 // still reacts quickly to volume and dynamic-music state changes.
 #define	MUSIC_RAW_LOOKAHEAD	16384
 extern	portable_samplepair_t	s_rawsamples[MAX_RAW_SAMPLES];
+int S_RawSampleRate( void );
 
 extern	cvar_t	*s_quality;			// 0 fast, 1 good, 2 best: quality of sample rate conversion when loading sounds
 portable_samplepair_t *S_GetRawSamplePointer();	// TA added this, but it just returns the s_rawsamples[] array above. Oh well...

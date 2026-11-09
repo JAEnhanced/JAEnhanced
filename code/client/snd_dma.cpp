@@ -415,7 +415,7 @@ static qboolean S_UsingOpenAL( void ) {
 }
 
 // Rate of the raw stream (music, cinematics). OpenAL's dma.speed only describes sfx data.
-static int S_RawSampleRate( void ) {
+int S_RawSampleRate( void ) {
 	return S_UsingOpenAL() ? 44100 : dma.speed;
 }
 

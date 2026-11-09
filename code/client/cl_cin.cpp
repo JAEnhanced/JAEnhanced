@@ -2123,6 +2123,19 @@ static void PlayCinematic(const char *arg, const char *s, qboolean qbInGame)
 		}
 
 		CL_handle = CIN_PlayCinematic( arg, 0, offset, SCREEN_WIDTH, new_height, bits, psAudioFile );
+		if (CL_handle >= 0 && cinTable[CL_handle].theora && cls.glconfig.vidWidth > 0 && cls.glconfig.vidHeight > 0)
+		{	// Theora frames have their real shape, so fit them to the screen instead of the RoQ 4:3 crop
+			const float videoAspect = CIN_TheoraAspect( cinTable[CL_handle].theora );
+			const float screenAspect = (float)cls.glconfig.vidWidth / (float)cls.glconfig.vidHeight;
+
+			if ( videoAspect >= screenAspect ) {
+				const float h = SCREEN_HEIGHT * screenAspect / videoAspect;
+				CIN_SetExtents( CL_handle, 0, (int)((SCREEN_HEIGHT - h) / 2.0f), SCREEN_WIDTH, (int)h );
+			} else {
+				const float w = SCREEN_WIDTH * videoAspect / screenAspect;
+				CIN_SetExtents( CL_handle, (int)((SCREEN_WIDTH - w) / 2.0f), 0, (int)w, SCREEN_HEIGHT );
+			}
+		}
 		if (CL_handle >= 0)
 		{
 			cinTable[CL_handle].hCRAWLTEXT = hCrawl;
@@ -2235,6 +2248,11 @@ void SCR_DrawCinematic (void)
 	}
 
 	if (CL_handle >= 0 && CL_handle < MAX_VIDEO_HANDLES) {
+		if (cinTable[CL_handle].theora) {	// black bars around a letterboxed video
+			re.SetColor( colorBlack );
+			re.DrawStretchPic( 0, 0, SCREEN_WIDTH, SCREEN_HEIGHT, 0, 0, 0, 0, cls.whiteShader );
+			re.SetColor( NULL );
+		}
 		CIN_DrawCinematic(CL_handle);
 		if (cinTable[CL_handle].hCRAWLTEXT && (cls.realtime - CL_iPlaybackStartTime >= TC_DELAY))
 		{

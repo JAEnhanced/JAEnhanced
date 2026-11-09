@@ -154,7 +154,7 @@ static void CIN_TheoraPushAudio( cinTheora_t *tc ) {
 	}
 
 	// the mixer resamples to its own rate
-	frames = Q_min( (int)((int64_t)room * tc->vi.rate / dma.speed), CIN_TheoraQueuedAudio( tc ) );
+	frames = Q_min( (int)((int64_t)room * tc->vi.rate / S_RawSampleRate()), CIN_TheoraQueuedAudio( tc ) );
 	while ( frames > 0 ) {
 		start = tc->pcmRead & (THEORA_PCM_FRAMES - 1);
 		chunk = Q_min( frames, THEORA_PCM_FRAMES - start );
@@ -421,4 +421,13 @@ byte *CIN_TheoraFrame( cinTheora_t *tc, int *width, int *height ) {
 	*width = tc->width;
 	*height = tc->height;
 	return tc->rgba;
+}
+
+float CIN_TheoraAspect( cinTheora_t *tc ) {
+	float aspect = (float)tc->ti.pic_width / (float)tc->ti.pic_height;
+
+	if ( tc->ti.aspect_numerator && tc->ti.aspect_denominator ) {
+		aspect *= (float)tc->ti.aspect_numerator / (float)tc->ti.aspect_denominator;
+	}
+	return aspect;
 }
