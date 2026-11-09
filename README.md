@@ -4,7 +4,7 @@
 
 NOTE: If you don't already have it and you're on Windows, you'll need the [Visual C++ 2015 redistributable](https://www.microsoft.com/en-gb/download/details.aspx?id=48145).
 
-**Jedi Academy: Enhanced** is a mod for Jedi Academy Single Payer which adds RGB sabers, saber customization, holstering, new force powers, some extra character customization options using "head swapping" and optionally allows you to use AJL's SFX Sabers, and many more. Full feature list below.
+**Jedi Academy: Enhanced** is a mod for Jedi Academy Single Player which adds RGB sabers, saber customization, holstering, new force powers, some extra character customization options using "head swapping" and optionally allows you to use AJL's SFX Sabers, and many more. Full feature list below.
 
 It's based on OpenJK (so the code is released under the GPL and available at <https://github.com/redsaurus/OpenJK/tree/custom>) and a slightly modified version (for SP) of AJL's SFX Saber code. It also uses Open Jedi Project code for TrueView.
 
@@ -14,7 +14,7 @@ It's based on OpenJK (so the code is released under the GPL and available at <ht
 -   **RGB Sabers -** These can be set in the menus or by setting the sabercolor to a hex code in the console - for example "**sabercolor 1 xff0000**" will set the first lightsaber blade to be red. It is possible to set the sabercolors of NPCs by setting their sabercolor to a hex code in the .npc file. If you want to set one sabercolor for base and one for this mod, you can set the sabercolor of the NPC or lightsaber to the base value, and sabercolorRGB to the RGB value for this mod. Higher blade numbers are set with saberColorRGB2, saber2ColorRGB3, etc.
 -   **SFX Sabers -** SFX Sabers can be enabled in the console by setting cg_SFXSabers to 1. This is on by default, allows for more vibrant and high quality saber blades.
 -   **Ignition Flare -** A lightsaber ignition flare can be enabled in the console by setting **cg_ignitionFlare** to 1. A custom ignition flare can be specified for a lightsaber with "ignitionFlare <shader>" in the .sab file.
--   **Ignition twirl animation disable -** If that little twirl of the saber that you do in SP when activating it bothered you, you can now disable it to be more like MP with **g_noIgniteTwirl 1**.
+-   **Ignition twirl animation disable -** If that little twirl of the saber that you do in SP when activating it bothered you, you can now disable it to be more like MP with **g_noIgniteTwirl 1**. This also skips the twirl when switching to the saber from another weapon.
 -   **Disable idle animations** - Use the command **g_UseIdleAnims 0** to disable them. Very helpful when taking screenshots.
 -   **Saber Holsters -** Lightsabers are now holstered on the belt when not in use. Hilts go on the left hip by default (dual sabers go one on each hip), and hang from the belt by their top end based on the hilt's size. A *holsterorigin tag can be added to a hilt for exact placement on the hips. Adding "holsterPlace <none/lhip/rhip/back/lback/rback>" in the .sab file specifies where a hilt will be holstered ("hips" still works as the old name for rhip; lback and rback hang the hilt diagonally across the back, over the left or right shoulder). The Holster Position option (g_saberHolster) overrides this for everyone: 0 = saber default, 1 = off, 2 = left hip, 3 = right hip, 4 = back over the left shoulder, 5 = back over the right shoulder.
 -   **Headswapping -** Several new heads are available for the human male and human female species. You can add your own heads - see the .headswap files in the sp_custom.pk3 for examples. NPCs can have heads set using the playerHeadModel and customHeadSkin commands in their .npc file.
@@ -40,6 +40,14 @@ It's based on OpenJK (so the code is released under the GPL and available at <ht
 -   **Saber ignition speed** - cg_ignitionSpeed scales saber ignition speed
 -   **Click-drag to rotate player model in customization screen - **To help with seeing your character more easily instead of waiting on it to rotate around again.
 -   **MP-style saber hilt list -** Lists lightsabers in the menu without the need for adding menu listings
+-   **rend2 renderer (optional) -** An alternative renderer with HDR, PBR materials, SMAA, sun shadows, volumetric fog and more. Select it in Setup > Video > Renderer, or with **cl_renderer rdcustomsp-rend2** and a restart (**cl_renderer rdcustomsp-vanilla** goes back to the default renderer). RGB sabers, custom saber skins, headswaps and **r_ratioFix** work with it.
+-   **EAX on every platform -** OpenAL Soft with EAX is included on Windows, macOS and Linux, with a portable EAX Manager that reads the stock .eal environment files. Turn it on with the EAX option in the sound menu or **s_UseOpenAL 1**, then restart.
+-   **Mute when unfocused -** **snd_mute_losefocus** (on by default) mutes the game when you alt-tab or minimise.
+-   **Realistic dismemberment -** **g_dismemberRealistic 1** makes saber kills cut where the saber hit, without the damage changes of g_saberMoreRealistic 2. **2** also cuts corpses where they're hit. With it on, **g_dismemberProbabilities** is the percent chance per kill (0 or 100 = always). The Dismemberment presets in the menu use it.
+-   **Difficulty -** **g_spskill** is limited to 0-2, because 3 removed enemies and breakables from levels. Jedi Master is Jedi Knight with half health, as in the stock game, and has its own toggle in the setup menu.
+-   **Widescreen FOV -** **cg_fovAspectAdjust** is on by default, so the field of view isn't cut off at the top and bottom on widescreen displays.
+-   **Menu cursor speed -** The menu cursor moves at the same speed as the desktop cursor at any resolution. **cl_mouseAspectScaling 0** restores the old speed.
+-   **Dynamic glow scale -** With **r_DynamicGlowWidth 0** or **r_DynamicGlowHeight 0**, the glow buffer is **r_DynamicGlowScale** (default 0.25) times the screen size, for sharper glow at high resolutions. Vanilla renderer only.
 -   **r_mode -2 is now default -** sets the game to the monitor's native resolution at launch. Change back to r_mode -1 to use windowed mode.
 -   **Widescreen HUD fix -** Fixes the HUD to support widescreen resolutions without stretching the HUD elements, default to on. **r_ratioFix**.
 -   **Removed black bars in cutscenes -** this helps with widescreen resolutions not cutting off half of the scene.
