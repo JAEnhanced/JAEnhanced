@@ -2042,6 +2042,11 @@ static inline void RB_DrawGlowOverlay()
 	qglBlendFunc( GL_SRC_COLOR, GL_ONE_MINUS_SRC_COLOR );
 	qglDisable( GL_BLEND );
 
+	// The glow passes above set the blend with raw qglBlendFunc calls that GL_State() cannot express, which leaves the
+	// shadow copy describing a blend the driver no longer has. GL_State() only issues a call when the requested bits
+	// differ from that shadow, so it would skip restoring the blend. Invalidate it so the next GL_State() re-applies.
+	glState.glStateBits = 0;
+
 	qglMatrixMode(GL_PROJECTION);
 	qglPopMatrix();
 	qglMatrixMode(GL_MODELVIEW);
