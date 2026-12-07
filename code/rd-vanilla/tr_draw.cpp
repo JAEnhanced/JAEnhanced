@@ -62,6 +62,12 @@ void RE_StretchRaw (int x, int y, int w, int h, int cols, int rows, const byte *
 		Com_Error (ERR_DROP, "Draw_StretchRaw: size not a power of 2: %i by %i", cols, rows);
 	}
 
+	// glState.glStateBits can be stale: some paths change the blend with raw GL calls and never update the shadow, so
+	// GL_State() skips restoring a blend that is actually needed. The gamma pass at the end of this frame relies on that
+	// call and would draw its fullscreen quad additively over the frame, which is the overbright loading screenshot.
+	// Invalidate the shadow so the next GL_State() really re-applies it.
+	glState.glStateBits = 0;
+
 	GL_Bind( tr.scratchImage[iClient] );
 
 	// if the scratchImage isn't in the format we want, specify it as a new texture...
