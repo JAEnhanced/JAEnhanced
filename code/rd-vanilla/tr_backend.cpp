@@ -1426,17 +1426,6 @@ const void	*RB_DrawBuffer( const void *data ) {
 		qglClearColor(fog->parms.color[0],  fog->parms.color[1], fog->parms.color[2], 1.0f );
 		qglClear( GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT );
 	}
-	else if ( glConfigExt.doGammaCorrectionWithShaders && ( backEnd.refdef.rdflags & RDF_NOWORLDMODEL ) )
-	{
-		// The fullscreen gamma pass reprocesses the whole framebuffer, so pixels
-		// retained from previous frames (menus intentionally skip the clear above)
-		// would accumulate gamma every frame: progressive blowout spreading from
-		// bright spots plus stale cursor stamps. Clear instead; covered pixels are
-		// redrawn by the menu every frame, uncovered ones become black. Inactive
-		// unless the shader gamma path is enabled.
-		qglClearColor( 0, 0, 0, 1 );
-		qglClear( GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT );
-	}
 	else if ( r_clear->integer )
 	{	// clear screen for debugging
 		int i = r_clear->integer;
@@ -1574,9 +1563,16 @@ extern void RB_RenderWorldEffects( void );
 
 static void RB_GammaCorrectRender()
 {
-	qglPushAttrib(GL_CLIENT_ALL_ATTRIB_BITS);
+	qglPushAttrib(GL_ALL_ATTRIB_BITS);
 
-	RB_SetGL2D();
+	if (!backEnd.projection2D) {
+		qglViewport(0, 0, glConfig.vidWidth, glConfig.vidHeight);
+		qglScissor(0, 0, glConfig.vidWidth, glConfig.vidHeight);
+		qglDisable(GL_CULL_FACE);
+		qglDisable(GL_CLIP_PLANE0);
+	}
+	qglDisable(GL_DEPTH_TEST);
+	qglDisable(GL_BLEND);
 
 	// All this fixed-function texture type enabling/disabling is ludicrous :(
 	qglEnable(GL_TEXTURE_RECTANGLE_ARB);
@@ -1594,18 +1590,16 @@ static void RB_GammaCorrectRender()
 	qglEnable(GL_VERTEX_PROGRAM_ARB);
 	qglEnable(GL_FRAGMENT_PROGRAM_ARB);
 
-	qglBegin(GL_QUADS);
-		qglTexCoord2f(0.0f, 0.0f);
-		qglVertex2f(-1.0f, -1.0f);
+	qglBegin(GL_TRIANGLES);
+		qglColor4f(1.0f, 1.0f, 1.0f, 1.0f);
+		qglTexCoord2f(0.0f, -(float)glConfig.vidHeight);
+		qglVertex2f(-1.0f, -3.0f);
 
 		qglTexCoord2f(0.0f, (float)glConfig.vidHeight);
 		qglVertex2f(-1.0f,  1.0f);
 
-		qglTexCoord2f((float)glConfig.vidWidth, (float)glConfig.vidHeight);
-		qglVertex2f( 1.0f,  1.0f);
-
-		qglTexCoord2f((float)glConfig.vidWidth, 0.0f);
-		qglVertex2f( 1.0f, -1.0f);
+		qglTexCoord2f(2.0f * (float)glConfig.vidWidth, (float)glConfig.vidHeight);
+		qglVertex2f( 3.0f,  1.0f);
 	qglEnd();
 
 	qglDisable(GL_VERTEX_PROGRAM_ARB);
@@ -2041,11 +2035,6 @@ static inline void RB_DrawGlowOverlay()
 	qglEnable( GL_TEXTURE_2D );
 	qglBlendFunc( GL_SRC_COLOR, GL_ONE_MINUS_SRC_COLOR );
 	qglDisable( GL_BLEND );
-
-	// The glow passes above set the blend with raw qglBlendFunc calls that GL_State() cannot express, which leaves the
-	// shadow copy describing a blend the driver no longer has. GL_State() only issues a call when the requested bits
-	// differ from that shadow, so it would skip restoring the blend. Invalidate it so the next GL_State() re-applies.
-	glState.glStateBits = 0;
 
 	qglMatrixMode(GL_PROJECTION);
 	qglPopMatrix();
