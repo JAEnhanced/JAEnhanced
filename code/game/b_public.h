@@ -580,6 +580,7 @@ public:
 		saved_game.read<int32_t>(lastAvoidSteerSideDebouncer);
 		saved_game.read<int32_t>(group);
 		saved_game.read<int32_t>(troop);
+		troop = 0;	// troops aren't saved, so members regroup after a load
 		saved_game.read<float>(lastPathAngles);
 		saved_game.read<>(stats);
 		saved_game.read<int32_t>(aimErrorDebounceTime);
