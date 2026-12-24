@@ -119,6 +119,7 @@ static const char *gammaCorrectPxShader =
 "!!ARBfp1.0\
 TEMP r0;\
 TEX r0, fragment.texcoord[0], texture[0], RECT;\
+MAD r0, r0, 0.984375, 0.0078125;\
 TEX result.color, r0, texture[1], 3D;\
 END";
 
