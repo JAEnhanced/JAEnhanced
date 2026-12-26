@@ -40,6 +40,22 @@ along with this program; if not, see <http://www.gnu.org/licenses/>.
 #include <windows.h>
 #endif
 
+#ifdef USE_OPENAL
+#include "sys/sys_loadlib.h"
+
+// External EAX Manager that s_externalEaxMan picks over EalMan. Creative's own
+// EaxMan.dll is 32-bit Windows only; the other names are for replacements.
+#if defined(_WIN64)
+#define EXTERNAL_EAXMAN "EaxMan64.dll"
+#elif defined(_WIN32)
+#define EXTERNAL_EAXMAN "EaxMan.dll"
+#elif defined(__APPLE__)
+#define EXTERNAL_EAXMAN "EaxMan.dylib"
+#else
+#define EXTERNAL_EAXMAN "EaxMan.so"
+#endif
+#endif
+
 static void S_Play_f(void);
 static void S_SoundList_f(void);
 static void S_Music_f(void);
@@ -235,10 +251,6 @@ int			s_numChannels;			// Number of AL Sources == Num of Channels
 
 #define EAX_REF_DISTANCE			300.0f
 #define EAX_VOICE_REF_DISTANCE		1500.0f		// retail JKA's reduced fall-off for voices
-#define FALLBACK_REF_DISTANCE		256.0f
-#define FALLBACK_MAX_DISTANCE		1506.0f
-#define FALLBACK_VOICE_REF_DISTANCE	768.0f
-#define FALLBACK_VOICE_MAX_DISTANCE	2018.0f
 
 int			s_UseOpenAL	= 0;	// Determines if using Open AL or the default software mixer
 
@@ -287,12 +299,14 @@ bool					s_bEALFileLoaded;		// Has an .eal file been loaded for the current leve
 bool					s_bInWater;				// Underwater effect currently active
 int						s_EnvironmentID;		// EAGLE ID of current environment
 LPEAXMANAGER			s_lpEAXManager;			// Pointer to EAXManager object
+cvar_t					*s_externalEaxMan;		// Use an external EAX Manager library instead of EalMan
+void					*s_hEAXManInst;			// Handle of the external EAX Manager library
 EAXSet					s_eaxSet;				// EAXSet() function
 EAXGet					s_eaxGet;				// EAXGet() function
 EAXREVERBPROPERTIES		s_eaxLPCur;				// Current EAX Parameters
 LPENVTABLE				s_lpEnvTable=NULL;		// Stores information about each environment zone
 long					s_lLastEnvUpdate;		// Time of last EAX update
-long					s_lNumEnvironments;		// Number of environment zones
+int32_t					s_lNumEnvironments;		// Number of environment zones
 long					s_NumFXSlots;			// Number of EAX 4.0 FX Slots
 FXSLOTINFO				s_FXSlotInfo[EAX_MAX_FXSLOTS];	// Stores information about the EAX 4.0 FX Slots
 
@@ -305,22 +319,35 @@ static void UpdateEAXBuffer(channel_t *ch);
 static void EALFileInit(const char *level);
 float CalcDistance(EMPOINT A, EMPOINT B);
 
-static void S_AL_SetSourceAttenuation(ALuint source, qboolean reducedAttenuation)
+static void S_AL_SetSourceAttenuation(ALuint source, int entchannel)
 {
 	if (s_bEAX)
 	{
-		alSourcef(source, AL_REFERENCE_DISTANCE, reducedAttenuation ? EAX_VOICE_REF_DISTANCE : EAX_REF_DISTANCE);
+		const bool reduced = entchannel == CHAN_VOICE || entchannel == CHAN_LESS_ATTEN;
+		alSourcef(source, AL_REFERENCE_DISTANCE, reduced ? EAX_VOICE_REF_DISTANCE : EAX_REF_DISTANCE);
+		return;
 	}
-	else if (reducedAttenuation)
+
+	// Same fall-off as S_SpatializeOrigin
+	float refDistance = SOUND_FULLVOLUME;
+	float slope = SOUND_ATTENUATE;
+
+	if (entchannel == CHAN_VOICE)
 	{
-		alSourcef(source, AL_REFERENCE_DISTANCE, FALLBACK_VOICE_REF_DISTANCE);
-		alSourcef(source, AL_MAX_DISTANCE, FALLBACK_VOICE_MAX_DISTANCE);
+		refDistance = SOUND_FULLVOLUME * 3.0f;
 	}
-	else
+	else if (entchannel == CHAN_LESS_ATTEN)
 	{
-		alSourcef(source, AL_REFERENCE_DISTANCE, FALLBACK_REF_DISTANCE);
-		alSourcef(source, AL_MAX_DISTANCE, FALLBACK_MAX_DISTANCE);
+		refDistance = SOUND_FULLVOLUME * 5.0f;
 	}
+	else if (entchannel == CHAN_VOICE_ATTEN)
+	{
+		refDistance = SOUND_FULLVOLUME * 1.35f;
+		slope = VOICE_ATTENUATE;
+	}
+
+	alSourcef(source, AL_REFERENCE_DISTANCE, refDistance);
+	alSourcef(source, AL_MAX_DISTANCE, refDistance + 1.0f / slope);
 }
 
 void Normalize(EAXVECTOR *v)
@@ -328,10 +355,24 @@ void Normalize(EAXVECTOR *v)
 	float flMagnitude;
 
 	flMagnitude = (float)sqrt(sqr(v->x) + sqr(v->y) + sqr(v->z));
+	if (flMagnitude <= 0.0f)
+	{
+		return;
+	}
 
 	v->x = v->x / flMagnitude;
 	v->y = v->y / flMagnitude;
 	v->z = v->z / flMagnitude;
+}
+
+// Pan magnitude for an aperture, given the directions to its two ends: 1 for a
+// point, less the wider it looks
+static float ApertureFocus(const EAXVECTOR &LP1, const EAXVECTOR &LP2)
+{
+	const float flDot = (LP1.x * LP2.x) + (LP1.y * LP2.y) + (LP1.z * LP2.z);
+	const float flGamma = acos(Com_Clamp(-1.0f, 1.0f, flDot));
+
+	return flGamma > 0.0f ? (2.0f * (float)sin(flGamma/2.0f)) / flGamma : 1.0f;
 }
 
 // EAX 4.0 GUIDS ... confidential information ...
@@ -523,6 +564,7 @@ void S_Init( void ) {
 #ifdef USE_OPENAL
 	cvar_t *cv = Cvar_Get("s_UseOpenAL" , "0",CVAR_ARCHIVE|CVAR_LATCH);
 	s_UseOpenAL = !!(cv->integer);
+	s_externalEaxMan = Cvar_Get("s_externalEaxMan", "0", CVAR_ARCHIVE|CVAR_LATCH);
 
 	if (s_UseOpenAL)
 	{
@@ -585,7 +627,7 @@ void S_Init( void ) {
 				// Reached limit of sources
 				break;
 			}
-			S_AL_SetSourceAttenuation(s_channels[i].alSource, qfalse);
+			S_AL_SetSourceAttenuation(s_channels[i].alSource, CHAN_AUTO);
 			if (alGetError() != AL_NO_ERROR)
 			{
 				break;
@@ -2955,30 +2997,10 @@ void S_Update_(void) {
 				alSourcefv(s_channels[source].alSource, AL_POSITION, pos);
 				alSourcei(s_channels[source].alSource, AL_LOOPING, AL_FALSE);
 
-				if (ch->entchannel == CHAN_VOICE)
-				{
-					// Reduced fall-off (Large Reference Distance), affected by Voice Volume
-					S_AL_SetSourceAttenuation(s_channels[source].alSource, qtrue);
-					alSourcef(s_channels[source].alSource, AL_GAIN, ((float)(ch->master_vol) * s_volumeVoice->value) / 255.0f);
-				}
-				else if (ch->entchannel == CHAN_VOICE_ATTEN)
-				{
-					// Normal fall-off, affected by Voice Volume
-					S_AL_SetSourceAttenuation(s_channels[source].alSource, qfalse);
-					alSourcef(s_channels[source].alSource, AL_GAIN, ((float)(ch->master_vol) * s_volumeVoice->value) / 255.0f);
-				}
-				else if (ch->entchannel == CHAN_LESS_ATTEN)
-				{
-					// Reduced fall-off, affected by Sound Effect Volume
-					S_AL_SetSourceAttenuation(s_channels[source].alSource, qtrue);
-					alSourcef(s_channels[source].alSource, AL_GAIN, ((float)(ch->master_vol) * s_volume->value) / 255.f);
-				}
-				else
-				{
-					// Normal fall-off, affect by Sound Effect Volume
-					S_AL_SetSourceAttenuation(s_channels[source].alSource, qfalse);
-					alSourcef(s_channels[source].alSource, AL_GAIN, ((float)(ch->master_vol) * s_volume->value) / 255.f);
-				}
+				S_AL_SetSourceAttenuation(s_channels[source].alSource, ch->entchannel);
+
+				const bool voice = ch->entchannel == CHAN_VOICE || ch->entchannel == CHAN_VOICE_ATTEN;
+				alSourcef(s_channels[source].alSource, AL_GAIN, ((float)(ch->master_vol) * (voice ? s_volumeVoice : s_volume)->value) / 255.0f);
 			}
 
 			if (s_bEALFileLoaded)
@@ -3493,14 +3515,7 @@ void UpdateLoopingSounds()
 			alSourcei(s_channels[source].alSource, AL_LOOPING, AL_TRUE);
 			alSourcef(s_channels[source].alSource, AL_GAIN, ((float)(ch->master_vol) * s_volume->value) / 255.0f);
 			alSourcei(s_channels[source].alSource, AL_SOURCE_RELATIVE, ch->fixed_origin ? AL_TRUE : AL_FALSE);
-			if (ch->entchannel == CHAN_LESS_ATTEN)
-			{	// Reduced fall-off
-				S_AL_SetSourceAttenuation(s_channels[source].alSource, qtrue);
-			}
-			else
-			{
-				S_AL_SetSourceAttenuation(s_channels[source].alSource, qfalse);
-			}
+			S_AL_SetSourceAttenuation(s_channels[source].alSource, ch->entchannel);
 			if (s_bEALFileLoaded)
 				UpdateEAXBuffer(ch);
 
@@ -5378,6 +5393,39 @@ qboolean SND_RegisterAudio_LevelLoadEnd(qboolean bDeleteEverythingNotUsedThisLev
 *
 \****************************************************************************************************/
 
+#ifdef USE_OPENAL
+/*
+	Create the EAX Manager: the external library when s_externalEaxMan is set,
+	otherwise (or if the library can't be used) EalMan
+*/
+static HRESULT CreateEAXManager(LPEAXMANAGER *lpEAXManager)
+{
+	if (s_externalEaxMan->integer)
+	{
+		s_hEAXManInst = Sys_LoadDll(EXTERNAL_EAXMAN, qfalse);
+		if (s_hEAXManInst)
+		{
+			LPEAXMANAGERCREATE lpEAXManagerCreateFn = (LPEAXMANAGERCREATE)Sys_LoadFunction(s_hEAXManInst, "EaxManagerCreate");
+			if (lpEAXManagerCreateFn && lpEAXManagerCreateFn(lpEAXManager)==EM_OK)
+			{
+				Com_Printf("Using " EXTERNAL_EAXMAN " EAX Manager\n");
+				return EM_OK;
+			}
+			Sys_UnloadLibrary(s_hEAXManInst);
+			s_hEAXManInst = NULL;
+		}
+		Com_Printf(S_COLOR_YELLOW "WARNING: Failed to load " EXTERNAL_EAXMAN ", using EalMan\n");
+	}
+
+	HRESULT hr = EaxManagerCreate(lpEAXManager);
+	if (hr == EM_OK)
+	{
+		Com_Printf("Using EalMan EAX Manager\n");
+	}
+	return hr;
+}
+#endif
+
 /*
 	Initialize the EAX Manager
 */
@@ -5421,10 +5469,8 @@ void InitEAXManager()
 	// If we have detected EAX support, initialize the EAX Manager.
 	if (s_bEAX)
 	{
-		if (EaxManagerCreate(&s_lpEAXManager)==EM_OK)
+		if (CreateEAXManager(&s_lpEAXManager)==EM_OK)
 		{
-			Com_Printf("Using EalMan EAX Manager\n");
-
 			// Configure our EAX 4.0 Effect Slots
 			s_NumFXSlots = 0;
 			for (i = 0; i < EAX_MAX_FXSLOTS; i++)
@@ -5497,6 +5543,11 @@ void ReleaseEAXManager()
 		s_lpEAXManager->Release();
 		s_lpEAXManager = NULL;
 	}
+	if (s_hEAXManInst)
+	{
+		Sys_UnloadLibrary(s_hEAXManInst);
+		s_hEAXManInst = NULL;
+	}
 #endif
 }
 
@@ -5509,11 +5560,12 @@ static bool LoadEALFile(char *szEALFilename)
 {
 	char		*ealData = NULL;
 	HRESULT		hr;
-	long		i, j, lID, lEnvID;
+	long		i, j;
+	int32_t		lID, lEnvID;
 	EMPOINT		EMPoint;
 	char		szAperture[128];
 	char		szFullEALFilename[MAX_QPATH];
-	long		lNumInst, lNumInstA, lNumInstB;
+	int32_t		lNumInst, lNumInstA, lNumInstB;
 	bool		bLoaded = false;
 	bool		bValid = true;
 	int			result;
@@ -5823,7 +5875,8 @@ static void UpdateEAXListener()
 	EMPOINT ListPos, ListOri;
 	EMPOINT EMAperture;
 	EMPOINT EMSourcePoint;
-	long lID, lSourceID, lApertureNum;
+	int32_t lID, lSourceID;
+	long lApertureNum;
 	int i, j, k;
 	float flDistance, flNearest;
 	EAXREVERBPROPERTIES Reverb;
@@ -6124,7 +6177,7 @@ static void UpdateEAXListener()
 		// Since both vectors are already normalized, and two terms cancel out (0's), the angle
 		// is the arc cosine of the z component of the Listener Orientation
 
-		float flTheta = (float)acos(ListOri.fZ);
+		float flTheta = (float)acos(Com_Clamp(-1.0f, 1.0f, ListOri.fZ));
 
 		// If the Listener Orientation is to the left of straight ahead, then invert the angle
 		if (ListOri.fX < 0)
@@ -6190,10 +6243,8 @@ static void UpdateEAXListener()
 				Normalize(&LP1);
 				Normalize(&LP2);
 
-				float flGamma = acos((LP1.x * LP2.x) + (LP1.y * LP2.y) + (LP1.z * LP2.z));
-
 				// We want opposite magnitude (because we are 'in' this environment)
-				float flMagnitude = 1.0f - ((2.0f * (float)sin(flGamma/2.0f)) / flGamma);
+				float flMagnitude = 1.0f - ApertureFocus(LP1, LP2);
 
 				// Negative (because pan should be 180 degrees)
 				Pan.x *= -flMagnitude;
@@ -6244,8 +6295,7 @@ static void UpdateEAXListener()
 				Normalize(&LP1);
 				Normalize(&LP2);
 
-				float flGamma = acos((LP1.x * LP2.x) + (LP1.y * LP2.y) + (LP1.z * LP2.z));
-				float flMagnitude = (2.0f * (float)sin(flGamma/2.0f)) / flGamma;
+				float flMagnitude = ApertureFocus(LP1, LP2);
 
 				Pan.x *= flMagnitude;
 				Pan.y *= flMagnitude;
@@ -6281,7 +6331,7 @@ static void UpdateEAXBuffer(channel_t *ch)
 	EAXOBSTRUCTIONPROPERTIES eaxOBProp;
 	EAXOCCLUSIONPROPERTIES eaxOCProp;
 	int i;
-	long lSourceID;
+	int32_t lSourceID;
 
 	// If EAX Manager is not initialized, or there is no EAX support, or the listener
 	// is underwater, return
@@ -6360,7 +6410,8 @@ static void UpdateEAXBuffer(channel_t *ch)
 	}
 
 	// Add some Exclusion to sounds that are not located in the Listener's environment
-	if (s_FXSlotInfo[ch->lSlotID].lEnvID == s_EnvironmentID)
+	// (lSlotID is -1 while no slot renders the source's environment)
+	if (ch->lSlotID >= 0 && s_FXSlotInfo[ch->lSlotID].lEnvID == s_EnvironmentID)
 	{
 		lExclusion = 0;
 		if (s_eaxSet(&EAXPROPERTYID_EAX40_Source, EAXSOURCE_EXCLUSION, ch->alSource, &lExclusion, sizeof(lExclusion))!=AL_NO_ERROR)
