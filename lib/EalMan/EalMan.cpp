@@ -263,8 +263,8 @@ int32_t EalMan::computeDiffraction(
         {
             edgePoint.fZ =
                 (intersection.fZ >= (boxMin.fZ + boxMax.fZ) * 0.5f)
-                ? boxMax.fZ
-                : boxMin.fZ;
+                ? boxMin.fZ
+                : boxMax.fZ;
         }
         break;
 
@@ -1808,7 +1808,12 @@ int32_t EalMan::GetSourceDynamicAttributes(
                         {
                             if (isIntersectInsideDiffbox(intersect, crossType[k], m_data->gemaDiffBox[limit].empMin, m_data->gemaDiffBox[limit].empMax))
                             {
-                                int32_t angle = computeDiffraction(m_listenerPosition, srcPos, intersect, crossType[k], m_data->gemaDiffBox[limit].empMin, m_data->gemaDiffBox[limit].empMax);
+                                const auto& box = m_data->gemaDiffBox[limit];
+                                const bool nearEdge = (flags & EMFLAG_NEAREDGE) != 0;
+                                int32_t angle = computeDiffraction(
+                                    m_listenerPosition, srcPos, intersect, crossType[k],
+                                    nearEdge ? box.empMax : box.empMin,
+                                    nearEdge ? box.empMin : box.empMax);
                                 if (angle < attAngle)
                                 {
                                     attAngle = angle;
