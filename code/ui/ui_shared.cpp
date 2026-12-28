@@ -5320,14 +5320,8 @@ static void Item_TextScroll_BuildLines ( itemDef_t* item )
 				continue;	// unless it's a space at the start of a line, in which case ignore it.
 			}
 
-			if (uiLetter > 255)
-			{
-				Q_strcat(sLineForDisplay, sizeof(sLineForDisplay),va("%c%c",uiLetter >> 8, uiLetter & 0xFF));
-			}
-			else
-			{
-				Q_strcat(sLineForDisplay, sizeof(sLineForDisplay),va("%c",uiLetter & 0xFF));
-			}
+			// (the character's own bytes: the letter is Unicode whatever the string's encoding)
+			Q_strcat(sLineForDisplay, sizeof(sLineForDisplay), va("%.*s", iAdvanceCount, psLastGood_s));
 
 			if (uiLetter == '\n')
 			{
@@ -8946,9 +8940,9 @@ Item_Text_AutoWrapped_Paint
 */
 void Item_Text_AutoWrapped_Paint(itemDef_t *item)
 {
-	char text[1024];
+	char text[4096];
 	const char *p, *textPtr, *newLinePtr;
-	char buff[1024];
+	char buff[4096];
 	int height, len, textWidth, newLine, newLineWidth;
 	float y;
 	vec4_t color;
@@ -10104,11 +10098,7 @@ qboolean Item_TextField_HandleKey(itemDef_t *item, int key)
 
 		memset(buff, 0, sizeof(buff));
 		DC->getCVarString(item->cvar, buff, sizeof(buff));
-		len = strlen(buff);
-		if (editPtr->maxChars && len > editPtr->maxChars)
-		{
-			len = editPtr->maxChars;
-		}
+		len = strlen(buff);	// (may be a few bytes over maxChars, see below)
 
 		if ( key & K_CHAR_FLAG )
 		{
@@ -10119,11 +10109,16 @@ qboolean Item_TextField_HandleKey(itemDef_t *item, int key)
 			{	// ctrl-h is backspace
 				if ( item->cursorPos > 0 )
 				{
-					memmove( &buff[item->cursorPos - 1], &buff[item->cursorPos], len + 1 - item->cursorPos);
-					item->cursorPos--;
+					int iStart = item->cursorPos - 1;
+					while (iStart > 0 && Q_UTF8_IsContinuationByte((byte)buff[iStart]))
+					{
+						iStart--;
+					}
+					memmove( &buff[iStart], &buff[item->cursorPos], len + 1 - item->cursorPos);
+					item->cursorPos = iStart;
 					if (item->cursorPos < editPtr->paintOffset)
 					{
-						editPtr->paintOffset--;
+						editPtr->paintOffset = item->cursorPos;
 					}
 				}
 				DC->setCVar(item->cvar, buff);
@@ -10148,20 +10143,29 @@ qboolean Item_TextField_HandleKey(itemDef_t *item, int key)
 
 			if (!DC->getOverstrikeMode())
 			{
-				if (( len == MAX_EDITFIELD - 1 ) || (editPtr->maxChars && len >= editPtr->maxChars))
+				// maxChars may only be exceeded by continuation bytes, so a character is never cut in half
+				if (( len >= MAX_EDITFIELD - 1 ) || (editPtr->maxChars && len >= editPtr->maxChars && !Q_UTF8_IsContinuationByte((byte)key)))
 				{
 					return qtrue;
 				}
-				memmove( &buff[item->cursorPos + 1], &buff[item->cursorPos], len + 1 - item->cursorPos );
 			}
 			else
 			{
-				if (editPtr->maxChars && item->cursorPos >= editPtr->maxChars)
+				if (( len >= MAX_EDITFIELD - 1 ) || (editPtr->maxChars && item->cursorPos >= editPtr->maxChars && !Q_UTF8_IsContinuationByte((byte)key)))
 				{
 					return qtrue;
 				}
+				// a lead byte replaces the character under the cursor, continuation bytes are just inserted
+				if (buff[item->cursorPos] && !Q_UTF8_IsContinuationByte((byte)key))
+				{
+					int seqLen = 1;
+					Q_UTF8_ReadCharFromString(&buff[item->cursorPos], &seqLen);
+					memmove( &buff[item->cursorPos], &buff[item->cursorPos + seqLen], len - item->cursorPos - seqLen + 1 );
+					len -= seqLen;
+				}
 			}
 
+			memmove( &buff[item->cursorPos + 1], &buff[item->cursorPos], len + 1 - item->cursorPos );
 			buff[item->cursorPos] = key;
 
 			DC->setCVar(item->cvar, buff);
@@ -10183,7 +10187,9 @@ qboolean Item_TextField_HandleKey(itemDef_t *item, int key)
 			{
 				if ( item->cursorPos < len )
 				{
-					memmove( buff + item->cursorPos, buff + item->cursorPos + 1, len - item->cursorPos);
+					int seqLen = 1;
+					Q_UTF8_ReadCharFromString(&buff[item->cursorPos], &seqLen);
+					memmove( buff + item->cursorPos, buff + item->cursorPos + seqLen, len - item->cursorPos - seqLen + 1);
 					DC->setCVar(item->cvar, buff);
 				}
 				return qtrue;
@@ -10191,16 +10197,15 @@ qboolean Item_TextField_HandleKey(itemDef_t *item, int key)
 
 			if ( key == A_CURSOR_RIGHT || key == A_KP_6 )
 			{
-				if (editPtr->maxPaintChars && item->cursorPos >= editPtr->maxPaintChars && item->cursorPos < len)
-				{
-					item->cursorPos++;
-					editPtr->paintOffset++;
-					return qtrue;
-				}
-
 				if (item->cursorPos < len)
 				{
-					item->cursorPos++;
+					int seqLen = 1;
+					Q_UTF8_ReadCharFromString(&buff[item->cursorPos], &seqLen);
+					if (editPtr->maxPaintChars && item->cursorPos >= editPtr->maxPaintChars)
+					{
+						editPtr->paintOffset += seqLen;
+					}
+					item->cursorPos += seqLen;
 				}
 				return qtrue;
 			}
@@ -10210,10 +10215,14 @@ qboolean Item_TextField_HandleKey(itemDef_t *item, int key)
 				if ( item->cursorPos > 0 )
 				{
 					item->cursorPos--;
+					while (item->cursorPos > 0 && Q_UTF8_IsContinuationByte((byte)buff[item->cursorPos]))
+					{
+						item->cursorPos--;
+					}
 				}
 				if (item->cursorPos < editPtr->paintOffset)
 				{
-					editPtr->paintOffset--;
+					editPtr->paintOffset = item->cursorPos;
 				}
 				return qtrue;
 			}

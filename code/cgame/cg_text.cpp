@@ -100,14 +100,8 @@ const char *CG_DisplayBoxedText(int iBoxX, int iBoxY, int iBoxWidth, int iBoxHei
 				continue;	// unless it's a space at the start of a line, in which case ignore it.
 			}
 
-			if (uiLetter > 255)
-			{
-				Q_strcat(sLineForDisplay, sizeof(sLineForDisplay),va("%c%c",uiLetter >> 8, uiLetter & 0xFF));
-			}
-			else
-			{
-				Q_strcat(sLineForDisplay, sizeof(sLineForDisplay),va("%c",uiLetter & 0xFF));
-			}
+			// (the character's own bytes: the letter is Unicode whatever the string's encoding)
+			Q_strcat(sLineForDisplay, sizeof(sLineForDisplay), va("%.*s", iAdvanceCount, psLastGood_s));
 
 			if (uiLetter == '\n')
 			{
@@ -317,14 +311,8 @@ void CG_CaptionText( const char *str, int sound)
 			continue;	// unless it's a space at the start of a line, in which case ignore it.
 		}
 
-		if (uiLetter > 255)
-		{
-			Q_strcat(cg.captionText[i],sizeof(cg.captionText[i]),va("%c%c",uiLetter >> 8, uiLetter & 0xFF));
-		}
-		else
-		{
-			Q_strcat(cg.captionText[i],sizeof(cg.captionText[i]),va("%c",uiLetter & 0xFF));
-		}
+		// (the character's own bytes: the letter is Unicode whatever the string's encoding)
+		Q_strcat(cg.captionText[i],sizeof(cg.captionText[i]), va("%.*s", iAdvanceCount, psLastGood_s));
 
 		if (uiLetter == '\n')
 		{
@@ -548,14 +536,8 @@ void CG_ScrollText( const char *str, int iPixelWidth )
 			continue;	// unless it's a space at the start of a line, in which case ignore it.
 		}
 
-		if (uiLetter > 255)
-		{
-			Q_strcat(cg.printText[i],sizeof(cg.printText[i]),va("%c%c",uiLetter >> 8, uiLetter & 0xFF));
-		}
-		else
-		{
-			Q_strcat(cg.printText[i],sizeof(cg.printText[i]),va("%c",uiLetter & 0xFF));
-		}
+		// (the character's own bytes: the letter is Unicode whatever the string's encoding)
+		Q_strcat(cg.printText[i],sizeof(cg.printText[i]), va("%.*s", iAdvanceCount, psLastGood_s));
 
 		// record last-good linebreak pos...  (ie if we've just concat'd a punctuation point (western or asian) or space)
 		//
@@ -758,19 +740,13 @@ void CG_DrawCenterString( void )
 		for ( l = 0; l < sizeof(linebuffer)-1; l++ ) {
 			int iAdvanceCount;
 			unsigned int uiLetter = cgi_AnyLanguage_ReadCharFromString(psString, &iAdvanceCount);
-			psString += iAdvanceCount;
-			if (!uiLetter || uiLetter == '\n'){
+			if (!uiLetter || uiLetter == '\n' || iOutIndex + iAdvanceCount >= (int)sizeof(linebuffer)){
 				break;
 			}
-			if (uiLetter > 255)
-			{
-				linebuffer[iOutIndex++] = uiLetter >> 8;
-				linebuffer[iOutIndex++] = uiLetter & 0xFF;
-			}
-			else
-			{
-				linebuffer[iOutIndex++] = uiLetter & 0xFF;
-			}
+			// (the character's own bytes: the letter is Unicode whatever the string's encoding)
+			memcpy(&linebuffer[iOutIndex], psString, iAdvanceCount);
+			iOutIndex += iAdvanceCount;
+			psString += iAdvanceCount;
 		}
 		linebuffer[iOutIndex++] = '\0';
 

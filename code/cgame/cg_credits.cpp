@@ -373,17 +373,8 @@ void CG_Credits_Init( const char *psStripReference, vec4_t *pv4Color)
 			{
 				// must be a letter...
 				//
-				if (uiLetter > 255)
-				{
-					assert(0);	// this means we're attempting to display asian credits, and we don't
-								//	support these now because the auto-capitalisation rules etc would have to
-								//	be inhibited.
-					Q_strcat(sLine, sizeof(sLine), va("%c%c",uiLetter >> 8, uiLetter & 0xFF));
-				}
-				else
-				{
-					Q_strcat(sLine, sizeof(sLine), va("%c",uiLetter & 0xFF));
-				}
+				// (the character's own bytes: the letter is Unicode whatever the text's encoding)
+				Q_strcat(sLine, sizeof(sLine), va("%.*s", iAdvanceCount, psTextParse - iAdvanceCount));
 			}
 		}
 
