@@ -887,20 +887,25 @@ static float S_LipBiquad( lipBiquad_t *f, float x ) {
 // from LIP_RANGE_DB below the line's loud vowels (closed) to LIP_HEADROOM_DB above them (wide open). Nasals like
 // m and n hum below 400 Hz with little above, so the mouth closes further while 80-400 Hz outweighs 500-2000 Hz.
 // Each moment's difference from the surrounding syllable or so is exaggerated, so the jaw moves on every
-// syllable. Everything is centred or run both ways, so it has no delay.
+// syllable. Vowels with a low jaw (oo, ee) and hums (hmm) have little above 800 Hz, so they close further too. Short
+// closures (p, b, m) are widened and the jaw's speed is limited so they can be seen. Everything is centred or run
+// both ways, so it has no delay.
 void S_BuildLipEnvelope( sfx_t *sfx, const short *pcm, int numSamples, int rate ) {
 	const float		LIP_RANGE_DB = 18.0f;
 	const float		LIP_HEADROOM_DB = 3.0f;
 	const float		LIP_NASAL = 0.7f;		// dB closed per dB the hum outweighs the vowel band, past 2 dB
 	const float		LIP_CONTRAST = 0.5f;
+	const float		LIP_LOWJAW_DB = 18.0f;	// closes 1 dB per dB the hum outweighs 800-3200 Hz past this
+	const float		LIP_SHUT = 0.1f;		// closures below this are held a window longer each side
+	const float		LIP_SPEED = 0.125f;		// most the openness changes per window
 	const int		syllable = 100 / LIP_ENVELOPE_MS;	// windows each side
 	const float		silence = 0.001f;	// -60 dBFS
 	const float		smooth = expf( -(float)LIP_ENVELOPE_MS / 15.0f );	// 15 ms one-pole
 	const int		window = Q_max( 1, rate * LIP_ENVELOPE_MS / 1000 );
 	const int		count = (numSamples + window - 1) / window;
-	lipBiquad_t		midHigh, midLow, humHigh, humLow;
-	float			*mid, *hum, *db;
-	float			ref = 1.0f, y1, y2;
+	lipBiquad_t		midHigh, midLow, humHigh, humLow, topHigh, topHigh2, topLow;
+	float			*mid, *hum, *top, *db;
+	float			ref = 1.0f, y1, y2, y3;
 	int				i, j, voiced = 0;
 
 	if ( sfx->lipEnvelope ) {
@@ -916,33 +921,42 @@ void S_BuildLipEnvelope( sfx_t *sfx, const short *pcm, int numSamples, int rate 
 	S_LipBiquadInit( &midLow, qfalse, Q_min( 2000.0f, rate * 0.45f ), rate );
 	S_LipBiquadInit( &humHigh, qtrue, 80.0f, rate );
 	S_LipBiquadInit( &humLow, qfalse, 400.0f, rate );
-	mid = (float *)Z_Malloc( count * sizeof( float ) * 3, TAG_TEMP_WORKSPACE, qfalse );
+	S_LipBiquadInit( &topHigh, qtrue, 800.0f, rate );
+	topHigh2 = topHigh;
+	S_LipBiquadInit( &topLow, qfalse, Q_min( 3200.0f, rate * 0.45f ), rate );
+	mid = (float *)Z_Malloc( count * sizeof( float ) * 4, TAG_TEMP_WORKSPACE, qfalse );
 	hum = mid + count;
-	db = hum + count;
+	top = hum + count;
+	db = top + count;
 	for ( i = 0 ; i < count ; i++ ) {
 		const int	end = Q_min( numSamples, (i + 1) * window );
-		double		midSum = 0.0, humSum = 0.0;
+		double		midSum = 0.0, humSum = 0.0, topSum = 0.0;
 
 		for ( j = i * window ; j < end ; j++ ) {
 			const float x = pcm[j] / 32768.0f;
 			const float m = S_LipBiquad( &midLow, S_LipBiquad( &midHigh, x ) );
 			const float h = S_LipBiquad( &humLow, S_LipBiquad( &humHigh, x ) );
+			const float t = S_LipBiquad( &topHigh2, S_LipBiquad( &topLow, S_LipBiquad( &topHigh, x ) ) );
 			midSum += (double)m * m;
 			humSum += (double)h * h;
+			topSum += (double)t * t;
 		}
 		mid[i] = (float)sqrt( midSum / (end - i * window) );
 		hum[i] = (float)sqrt( humSum / (end - i * window) );
+		top[i] = (float)sqrt( topSum / (end - i * window) );
 	}
 
-	y1 = y2 = 0.0f;
+	y1 = y2 = y3 = 0.0f;
 	for ( i = 0 ; i < count ; i++ ) {
 		mid[i] = y1 = smooth * y1 + (1.0f - smooth) * mid[i];
 		hum[i] = y2 = smooth * y2 + (1.0f - smooth) * hum[i];
+		top[i] = y3 = smooth * y3 + (1.0f - smooth) * top[i];
 	}
-	y1 = y2 = 0.0f;
+	y1 = y2 = y3 = 0.0f;
 	for ( i = count - 1 ; i >= 0 ; i-- ) {
 		mid[i] = y1 = smooth * y1 + (1.0f - smooth) * mid[i];
 		hum[i] = y2 = smooth * y2 + (1.0f - smooth) * hum[i];
+		top[i] = y3 = smooth * y3 + (1.0f - smooth) * top[i];
 		if ( mid[i] > silence ) {
 			db[voiced++] = mid[i];
 		}
@@ -961,7 +975,8 @@ void S_BuildLipEnvelope( sfx_t *sfx, const short *pcm, int numSamples, int rate 
 		}
 		const float m = Q_max( mid[i], 1e-6f );
 		const float tilt = 20.0f * log10f( m / Q_max( hum[i], 1e-6f ) );
-		db[i] = 20.0f * log10f( m / ref ) + LIP_NASAL * Q_min( 0.0f, tilt + 2.0f );
+		const float lowJaw = 20.0f * log10f( Q_max( hum[i], 1e-6f ) / Q_max( top[i], 1e-6f ) ) - LIP_LOWJAW_DB;
+		db[i] = 20.0f * log10f( m / ref ) + LIP_NASAL * Q_min( 0.0f, tilt + 2.0f ) - Q_max( 0.0f, lowJaw );
 	}
 
 	sfx->lipEnvelope = (byte *)Z_Malloc( count, TAG_SND_RAWDATA, qfalse );
@@ -982,8 +997,21 @@ void S_BuildLipEnvelope( sfx_t *sfx, const short *pcm, int numSamples, int rate 
 			level += LIP_CONTRAST * (level - sum / n);
 		}
 
-		const float open = Com_Clamp( 0.0f, 1.0f, (level + LIP_RANGE_DB) / (LIP_RANGE_DB + LIP_HEADROOM_DB) );
-		sfx->lipEnvelope[i] = (byte)(open * 255.0f + 0.5f);
+		mid[i] = Com_Clamp( 0.0f, 1.0f, (level + LIP_RANGE_DB) / (LIP_RANGE_DB + LIP_HEADROOM_DB) );
+	}
+
+	for ( i = 0 ; i < count ; i++ ) {
+		const float around = Q_min( mid[Q_max( 0, i - 1 )], mid[Q_min( count - 1, i + 1 )] );
+		hum[i] = around < LIP_SHUT ? Q_min( mid[i], LIP_SHUT ) : mid[i];
+	}
+	for ( i = 1 ; i < count ; i++ ) {
+		hum[i] = Q_min( hum[i], hum[i - 1] + LIP_SPEED );
+	}
+	for ( i = count - 2 ; i >= 0 ; i-- ) {
+		hum[i] = Q_min( hum[i], hum[i + 1] + LIP_SPEED );
+	}
+	for ( i = 0 ; i < count ; i++ ) {
+		sfx->lipEnvelope[i] = (byte)(hum[i] * 255.0f + 0.5f);
 	}
 
 	Z_Free( mid );
