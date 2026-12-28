@@ -1,0 +1,6 @@
+cmake_minimum_required(VERSION 3.14)
+project(JAEUtf8Tests C CXX)
+enable_testing()
+add_executable(utf8-tests test.cpp ../../code/qcommon/q_shared.cpp ../../shared/qcommon/q_string.c)
+target_include_directories(utf8-tests PRIVATE ../../code ../../shared ../../lib/gsl-lite/include)
+add_test(NAME utf8 COMMAND utf8-tests)
