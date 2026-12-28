@@ -409,20 +409,26 @@ qboolean Con_GridHasChar(byte ch);
 int Con_CharLength(const char *psText, int iLen, int iFontIndex);
 int Con_FitGlyph(const char *psChar, int iFontIndex, float fScale, float fCellWidth, float fLetterAspect, float fNaturalAspect, float *pfAspect, float *pfOffset);
 
-// con_useFont 1: the charset grid keeps drawing single-byte characters exactly
-// as before, multi-byte UTF-8 characters go through the font system. Each
-// character sits on the grid column that follows the one before it.
-static void Field_DrawGridded( const char *str, int cursorBytes, int x, int y, qboolean showCursor ) {
-	const int	iFont = cls.consoleFont;
-	const float	fCellW = con.charWidth * con.xadjust;	// virtual units
-	float		fScale, fLetterAspect, fRise;
+// How a field is drawn. font is 0 for the charset grid image alone. With grid
+// set, every character sits in the columns of the console; with image set, the
+// ones the charset image has are drawn from it and only the others use the font
+typedef struct fieldFont_s {
+	int			font;
+	float		scale, aspect, naturalAspect;
+	float		cell;	// width of a grid cell, in the units the font is measured in
+	float		rise;	// how far up the font goes to stand on the image's line
+	qboolean	grid, image;
+} fieldFont_t;
+
+// Text on the console's grid: each character in the column that follows the one
+// before it, so that it is as evenly spaced as the console's rows.
+static void Field_DrawGridded( const fieldFont_t *ff, const char *str, int cursorBytes, int x, int y, qboolean showCursor ) {
+	const int	iFont = ff->font;
 	const char	*p = str;
 	int			column = 0;
 	int			cursorColumn = -1;
 	const char	*end = str + strlen( str );
 	char		seq[64];
-
-	Con_GridFontLayout( iFont, fCellW, con.charHeight * con.yadjust, &fScale, &fLetterAspect, &fRise );
 
 	for (;;) {
 		int advance = 1;
@@ -438,16 +444,19 @@ static void Field_DrawGridded( const char *str, int cursorBytes, int x, int y, q
 			advance = Con_CharLength( p, end - p, iFont );
 		}
 
-		if ( advance == 1 && Con_GridHasChar( *p ) ) {
+		if ( ff->image && advance == 1 && Con_GridHasChar( *p ) ) {
 			re.SetColor( colorWhite );
 			SCR_DrawSmallChar( x + column * con.charWidth, y, (unsigned char)*p );
 			column++;
 		} else {
 			memcpy( seq, p, advance );
 			seq[advance] = 0;
-			float	fAspect, fOffset;
-			const int columns = Con_FitGlyph( seq, iFont, fScale, fCellW, fLetterAspect, Con_FontAspect(), &fAspect, &fOffset );
-			SCR_DrawFontString( con.xadjust * (x + column * con.charWidth) + fOffset, con.yadjust * y - fRise, seq, colorWhite, iFont, -1, fScale, fAspect );
+			float	fAspect = ff->aspect, fOffset = 0.0f;
+			int		columns = 1;
+			if ( *p & 0x80 ) {
+				columns = Con_FitGlyph( seq, iFont, ff->scale, ff->cell, ff->aspect, ff->naturalAspect, &fAspect, &fOffset );
+			}
+			SCR_DrawFontString( con.xadjust * (x + column * con.charWidth) + fOffset, con.yadjust * y - ff->rise, seq, colorWhite, iFont, -1, ff->scale, fAspect );
 			column += columns;
 		}
 		p += advance;
@@ -460,49 +469,12 @@ static void Field_DrawGridded( const char *str, int cursorBytes, int x, int y, q
 	re.SetColor( NULL );
 }
 
-// the console field through the font system: drawn at the display's
-// resolution, UTF-8 capable, the cursor at the measured width of the text before it
-static void Field_FontDraw( const char *str, int cursorBytes, int x, int y, int font, qboolean showCursor ) {
-	const float	fScale = Con_FontScale( font );
-	const float	fAspect = Con_FontAspect();
-	const float	fX = con.xadjust * x, fY = con.yadjust * y;
-
-	SCR_DrawFontString( fX, fY, str, colorWhite, font, -1, fScale, fAspect );
-
-	if ( showCursor && !((int)( cls.realtime >> 8 ) & 1) ) {
-		char	sToCursor[MAX_STRING_CHARS];
-
-		Q_strncpyz( sToCursor, str, sizeof( sToCursor ) );
-		sToCursor[Com_Clampi( 0, strlen( str ), cursorBytes )] = 0;
-
-		const float cursorX = fX + Con_FontStrWidth( sToCursor, font, fScale, fAspect );
-		const float cursorW = con.charWidth * con.xadjust;
-		const float cellH = re.Font_HeightPixels( font, fScale );
-
-		if ( kg.key_overstrikeMode ) {
-			SCR_FillRect( cursorX, fY, cursorW, cellH, colorWhite );
-		} else {
-			SCR_FillRect( cursorX, fY + cellH, cursorW, 2.0f * con.yadjust, colorWhite );
-		}
-	}
-	re.SetColor( NULL );
-}
-
-// How a field is drawn, for working out how much text fits in it. font is 0
-// for the charset grid alone; with grid set, only multi-byte characters use it
-typedef struct fieldFont_s {
-	int			font;
-	float		scale, aspect, naturalAspect;
-	float		cell;	// width of a grid cell, in the units the font is measured in
-	qboolean	grid;
-} fieldFont_t;
-
 // width in grid cells of the character at p, *advance gets its length in bytes
 static float Field_CharCells( const fieldFont_t *ff, const char *p, int *advance ) {
 	char	seq[64];
 
 	*advance = 1;
-	if ( *p & 0x80 ) {
+	if ( ( *p & 0x80 ) && CL_ReadsUTF8() ) {
 		if ( ff->font ) {
 			*advance = Con_CharLength( p, strlen( p ), ff->font );
 		} else {
@@ -512,7 +484,7 @@ static float Field_CharCells( const fieldFont_t *ff, const char *p, int *advance
 	if ( !ff->font ) {
 		return (float)*advance;
 	}
-	if ( ff->grid && *advance == 1 && Con_GridHasChar( *p ) ) {
+	if ( ff->grid && *advance == 1 && ( !ff->image || Con_GridHasChar( *p ) ) ) {
 		return 1.0f;
 	}
 	Com_Memcpy( seq, p, *advance );
@@ -534,14 +506,17 @@ static int Field_Scroll( field_t *edit, const fieldFont_t *ff, int *drawLen ) {
 	const char	*buffer = edit->buffer;
 	const int	len = strlen( buffer );
 	const int	cursor = Com_Clampi( 0, len, edit->cursor );
-	int			start = Q_UTF8_CharStart( buffer, Com_Clampi( 0, cursor, edit->scroll ) );
+	int			start = Com_Clampi( 0, cursor, edit->scroll );
 	int			i, advance;
 	float		width = 0.0f;
 
-	// (not in the middle of an emoji sequence either)
-	Q_UTF8_ReadCharFromString( buffer + start, &advance );
-	if ( start > 0 && start + advance <= len ) {
-		start = Field_ClusterStart( buffer, start + advance );
+	// not in the middle of a character or an emoji sequence
+	if ( start > 0 && CL_ReadsUTF8() ) {
+		start = Q_UTF8_CharStart( buffer, start );
+		Q_UTF8_ReadCharFromString( buffer + start, &advance );
+		if ( start + advance <= len ) {
+			start = Field_ClusterStart( buffer, start + advance );
+		}
 	}
 
 	for ( i = start; i < cursor; i += advance ) {
@@ -593,12 +568,11 @@ void Field_VariableSizeDraw( field_t *edit, int x, int y, int size, qboolean sho
 	if ( small && ( fontMode == 2 || ( fontMode == 1 && cls.gridFont ) ) ) {
 		ff.font = ( fontMode == 2 ) ? cls.consoleFont : cls.gridFont;
 		ff.scale = Con_FontScale( ff.font );
-	} else if ( small && fontMode == 1 ) {
-		float rise;
-
-		ff.font = cls.consoleFont;
 		ff.grid = qtrue;
-		Con_GridFontLayout( ff.font, ff.cell, con.charHeight * con.yadjust, &ff.scale, &ff.aspect, &rise );
+	} else if ( small && fontMode == 1 ) {
+		ff.font = cls.consoleFont;
+		ff.grid = ff.image = qtrue;
+		Con_GridFontLayout( ff.font, ff.cell, con.charHeight * con.yadjust, &ff.scale, &ff.aspect, &ff.rise );
 	}
 
 	prestep = Field_Scroll( edit, &ff, &drawLen );
@@ -612,14 +586,10 @@ void Field_VariableSizeDraw( field_t *edit, int x, int y, int size, qboolean sho
 
 	const int		cursorBytes = edit->cursor - prestep;
 
-	if ( ff.font && !ff.grid ) {
-		Field_FontDraw( str, cursorBytes, x, y, ff.font, showCursor );
-		return;
-	}
 	if ( ff.grid ) {
 		for ( i = 0; i < drawLen; i++ ) {
-			if ( str[i] & 0x80 ) {
-				Field_DrawGridded( str, cursorBytes, x, y, showCursor );
+			if ( !ff.image || ( str[i] & 0x80 ) ) {
+				Field_DrawGridded( &ff, str, cursorBytes, x, y, showCursor );
 				return;
 			}
 		}
@@ -728,6 +698,10 @@ static int Field_ClusterStart(const char* psBuffer, int iPos) {
 		return 0;
 	}
 
+	if (!CL_ReadsUTF8()) {
+		return iPos - 1;
+	}
+
 	int iStart = Q_UTF8_PrevCharStart(psBuffer, iPos);
 
 	for (;;) {
@@ -766,6 +740,10 @@ int Field_ClusterEnd(const char* psBuffer, int iPos, int iLen) {
 
 	if (iPos >= iLen) {
 		return iLen;
+	}
+
+	if (!CL_ReadsUTF8()) {
+		return iPos + 1;
 	}
 
 	const unsigned int cpFirst = Q_UTF8_ReadCharFromString(psBuffer + iPos, &iAdvance);
@@ -933,9 +911,11 @@ void Field_CharEvent( field_t *edit, int ch ) {
 
 		// fed one byte at a time: a lead byte replaces the whole character under
 		// the cursor, the continuation bytes after it are just inserted
-		if ( edit->buffer[edit->cursor] && !( Q_UTF8_IsContinuationByte( (byte)ch ) && Q_UTF8_CharUnfinished( edit->buffer, edit->cursor ) ) ) {
+		if ( edit->buffer[edit->cursor] && !( CL_ReadsUTF8() && Q_UTF8_IsContinuationByte( (byte)ch ) && Q_UTF8_CharUnfinished( edit->buffer, edit->cursor ) ) ) {
 			int iSeqLen = 1;
-			Q_UTF8_ReadCharFromString( edit->buffer + edit->cursor, &iSeqLen );
+			if ( CL_ReadsUTF8() ) {
+				Q_UTF8_ReadCharFromString( edit->buffer + edit->cursor, &iSeqLen );
+			}
 			memmove( edit->buffer + edit->cursor,
 				edit->buffer + edit->cursor + iSeqLen, len - edit->cursor - iSeqLen + 1 );
 			len -= iSeqLen;

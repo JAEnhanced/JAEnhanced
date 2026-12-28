@@ -384,6 +384,8 @@ typedef struct {
 #ifndef JK2_MODE
 	// Font_DrawString at a fractional virtual-screen position
 	void	(*Font_DrawStringF)(float x, float y, const char *s, const float *rgba, const int iFontHandle, int iMaxPixelWidth, const float scale, const float fAspectCorrection);
+	// whether text is read as UTF-8: only when there is a TTF/OTF font to draw it with
+	qboolean	(*Font_ReadsUTF8)( void );
 #endif
 } refexport_t;
 

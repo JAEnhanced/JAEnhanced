@@ -2493,6 +2493,7 @@ Q_EXPORT refexport_t* QDECL GetRefAPI ( int apiVersion, refimport_t *rimp ) {
 	re.Font_DrawString = RE_Font_DrawString;
 #ifndef JK2_MODE
 	re.Font_DrawStringF = RE_Font_DrawStringF;
+	re.Font_ReadsUTF8 = RE_Font_ReadsUTF8;
 #endif
 	re.Font_StrLenChars = RE_Font_StrLenChars;
 	re.Language_IsAsian = Language_IsAsian;

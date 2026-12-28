@@ -2110,6 +2110,7 @@ extern "C" Q_EXPORT refexport_t* QDECL GetRefAPI ( int apiVersion, refimport_t *
 	REX(Font_DrawString);
 #ifndef JK2_MODE
 	REX(Font_DrawStringF);
+	REX(Font_ReadsUTF8);
 #endif
 	REX(Font_StrLenChars);
 	re.Language_IsAsian = Language_IsAsian;

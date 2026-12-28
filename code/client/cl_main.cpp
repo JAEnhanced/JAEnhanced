@@ -927,6 +927,18 @@ void CL_StartSound( void ) {
 
 /*
 ====================
+CL_ReadsUTF8
+
+Whether the renderer reads text as UTF-8. It does when there is a TTF/OTF font
+to draw it with, otherwise a byte is a character, as it always was.
+====================
+*/
+qboolean CL_ReadsUTF8( void ) {
+	return re.Font_ReadsUTF8();
+}
+
+/*
+====================
 CL_LegacyByteToUnicode
 
 What a lone byte above 0x7F stands for in this client: that depends on the
