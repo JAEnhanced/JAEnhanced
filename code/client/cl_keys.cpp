@@ -790,6 +790,12 @@ int Field_ClusterEnd(const char* psBuffer, int iPos, int iLen) {
 	return iEnd;
 }
 
+// ctrl for shortcuts with letters. AltGr is ctrl+alt on Windows, and types
+// letters: Polish n-acute must not be ctrl-n as well
+static qboolean Key_CtrlDown( void ) {
+	return (qboolean)( kg.keys[A_CTRL].down && !kg.keys[A_ALT].down && !kg.keys[A_ALT2].down );
+}
+
 /*
 =================
 Field_KeyDownEvent
@@ -841,13 +847,13 @@ void Field_KeyDownEvent( field_t *edit, int key ) {
 		return;
 	}
 
-	if ( key == A_HOME || ( keynames[key].lower == 'a' && kg.keys[A_CTRL].down ) )
+	if ( key == A_HOME || ( keynames[key].lower == 'a' && Key_CtrlDown() ) )
 	{
 		edit->cursor = 0;
 		return;
 	}
 
-	if ( key == A_END || ( keynames[key].lower == 'e' && kg.keys[A_CTRL].down ) )
+	if ( key == A_END || ( keynames[key].lower == 'e' && Key_CtrlDown() ) )
 	{
 		edit->cursor = len;
 		return;
@@ -913,36 +919,27 @@ void Field_CharEvent( field_t *edit, int ch ) {
 		return;
 	}
 
-	if ( kg.key_overstrikeMode ) {
-		// - 2 to leave room for the leading slash and trailing \0
-		if ( len >= MAX_EDIT_LINE - 2 )
-			return;
+	// UTF-8 arrives one byte at a time. The first byte of a character replaces the
+	// one under the cursor in overstrike mode, and is only let in when there is
+	// room for the rest of them, so that no character is ever cut in half
+	const qboolean	utf8 = CL_ReadsUTF8();
+	const qboolean	continues = (qboolean)( utf8 && Q_UTF8_IsContinuationByte( (byte)ch ) && Q_UTF8_CharUnfinished( edit->buffer, edit->cursor ) );
+	int				replaced = 0;
 
-		// fed one byte at a time: a lead byte replaces the whole character under
-		// the cursor, the continuation bytes after it are just inserted
-		if ( edit->buffer[edit->cursor] && !( CL_ReadsUTF8() && Q_UTF8_IsContinuationByte( (byte)ch ) && Q_UTF8_CharUnfinished( edit->buffer, edit->cursor ) ) ) {
-			int iSeqLen = 1;
-			if ( CL_ReadsUTF8() ) {
-				Q_UTF8_ReadCharFromString( edit->buffer + edit->cursor, &iSeqLen );
-			}
-			memmove( edit->buffer + edit->cursor,
-				edit->buffer + edit->cursor + iSeqLen, len - edit->cursor - iSeqLen + 1 );
-			len -= iSeqLen;
+	if ( kg.key_overstrikeMode && edit->buffer[edit->cursor] && !continues ) {
+		replaced = 1;
+		if ( utf8 ) {
+			Q_UTF8_ReadCharFromString( edit->buffer + edit->cursor, &replaced );
 		}
-		memmove( edit->buffer + edit->cursor + 1,
-			edit->buffer + edit->cursor, len + 1 - edit->cursor );
-		edit->buffer[edit->cursor] = ch;
-		edit->cursor++;
-	} else {	// insert mode
-		// - 2 to leave room for the leading slash and trailing \0
-		if ( len == MAX_EDIT_LINE - 2 ) {
-			return; // all full
-		}
-		memmove( edit->buffer + edit->cursor + 1,
-			edit->buffer + edit->cursor, len + 1 - edit->cursor );
-		edit->buffer[edit->cursor] = ch;
-		edit->cursor++;
 	}
+	// - 2 to leave room for the leading slash and trailing \0
+	if ( len - replaced + ( utf8 ? Q_UTF8_LengthFromLeadByte( (byte)ch ) : 1 ) > MAX_EDIT_LINE - 2 ) {
+		return;
+	}
+	memmove( edit->buffer + edit->cursor + 1, edit->buffer + edit->cursor + replaced, len + 1 - edit->cursor - replaced );
+	len -= replaced;
+	edit->buffer[edit->cursor] = ch;
+	edit->cursor++;
 
 	if ( edit->cursor == len + 1) {
 		edit->buffer[edit->cursor] = 0;
@@ -958,7 +955,7 @@ Handles history and console scrollback
 */
 void Console_Key (int key) {
 	// ctrl-L clears screen
-	if ( keynames[ key ].lower == 'l' && kg.keys[A_CTRL].down ) {
+	if ( keynames[ key ].lower == 'l' && Key_CtrlDown() ) {
 		Cbuf_AddText ("clear\n");
 		return;
 	}
@@ -1013,7 +1010,7 @@ void Console_Key (int key) {
 	// history scrolling
 	if ( key == A_CURSOR_UP || key == A_KP_8
 		|| (kg.keys[A_SHIFT].down && key == A_MWHEELUP)
-		|| (kg.keys[A_CTRL].down && keynames[key].lower == 'p') )
+		|| (Key_CtrlDown() && keynames[key].lower == 'p') )
 	{// scroll up: arrow-up, numpad-up, shift + mwheelup, ctrl + p
 		if ( nextHistoryLine - historyLine < COMMAND_HISTORY && historyLine > 0 )
 			historyLine--;
@@ -1024,7 +1021,7 @@ void Console_Key (int key) {
 
 	if ( key == A_CURSOR_DOWN || key == A_KP_2
 		|| (kg.keys[A_SHIFT].down && key == A_MWHEELDOWN)
-		|| (kg.keys[A_CTRL].down && keynames[key].lower == 'n') )
+		|| (Key_CtrlDown() && keynames[key].lower == 'n') )
 	{// scroll down: arrow-down, numpad-down, shift + mwheeldown, ctrl + n
 		historyLine++;
 		if (historyLine >= nextHistoryLine) {

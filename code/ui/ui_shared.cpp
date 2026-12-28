@@ -10081,6 +10081,20 @@ itemDef_t *Menu_SetPrevCursorItem(menuDef_t *menu)
 	return NULL;
 
 }
+qboolean Item_TextField_HandleKey(itemDef_t *item, int key);
+static void Item_TextField_Paste( itemDef_t *item )
+{
+	char buff[2048] = { 0 };
+
+	ui.GetClipboardData( buff, sizeof(buff) );
+
+	// send as if typed, so insert / overstrike works properly
+	for ( int i = 0; buff[i]; i++ )
+	{
+		Item_TextField_HandleKey( item, (unsigned char)buff[i] | K_CHAR_FLAG );
+	}
+}
+
 // Text is only UTF-8 when the renderer reads it that way, which takes a TTF/OTF
 // font. Otherwise every byte in an edit field is a character of its own.
 static qboolean TextField_ReadsUTF8( void ) {
@@ -10127,6 +10141,12 @@ qboolean Item_TextField_HandleKey(itemDef_t *item, int key)
 			key &= ~K_CHAR_FLAG;
 
 
+			if (key == 'v' - 'a' + 1 )	// ctrl-v is paste
+			{
+				Item_TextField_Paste( item );
+				return qtrue;
+			}
+
 			if (key == 'h' - 'a' + 1 )
 			{	// ctrl-h is backspace
 				if ( item->cursorPos > 0 )
@@ -10159,22 +10179,29 @@ qboolean Item_TextField_HandleKey(itemDef_t *item, int key)
 				}
 			}
 
+			// UTF-8 arrives one byte at a time. Only the rest of a character that was
+			// let in may go over maxChars, so that it is never cut in half
+			const bool bContinues = TextField_ReadsUTF8() && Q_UTF8_IsContinuationByte((byte)key) && Q_UTF8_CharUnfinished(buff, item->cursorPos);
+
+			if ( len + ( TextField_ReadsUTF8() ? Q_UTF8_LengthFromLeadByte( (byte)key ) : 1 ) > MAX_EDITFIELD - 1 )
+			{
+				return qtrue;
+			}
 			if (!DC->getOverstrikeMode())
 			{
-				// maxChars may only be exceeded by continuation bytes, so a character is never cut in half
-				if (( len >= MAX_EDITFIELD - 1 ) || (editPtr->maxChars && len >= editPtr->maxChars && !(TextField_ReadsUTF8() && Q_UTF8_IsContinuationByte((byte)key) && Q_UTF8_CharUnfinished(buff, item->cursorPos))))
+				if (editPtr->maxChars && len >= editPtr->maxChars && !bContinues)
 				{
 					return qtrue;
 				}
 			}
 			else
 			{
-				if (( len >= MAX_EDITFIELD - 1 ) || (editPtr->maxChars && item->cursorPos >= editPtr->maxChars && !(TextField_ReadsUTF8() && Q_UTF8_IsContinuationByte((byte)key) && Q_UTF8_CharUnfinished(buff, item->cursorPos))))
+				if (editPtr->maxChars && item->cursorPos >= editPtr->maxChars && !bContinues)
 				{
 					return qtrue;
 				}
-				// a lead byte replaces the character under the cursor, continuation bytes are just inserted
-				if (buff[item->cursorPos] && !(TextField_ReadsUTF8() && Q_UTF8_IsContinuationByte((byte)key) && Q_UTF8_CharUnfinished(buff, item->cursorPos)))
+				// the first byte replaces the character under the cursor, the rest are just inserted
+				if (buff[item->cursorPos] && !bContinues)
 				{
 					const int seqLen = TextField_CharLength(&buff[item->cursorPos]);
 					memmove( &buff[item->cursorPos], &buff[item->cursorPos + seqLen], len - item->cursorPos - seqLen + 1 );
@@ -10196,6 +10223,9 @@ qboolean Item_TextField_HandleKey(itemDef_t *item, int key)
 				}
 			}
 
+			// (the checks below are for keys: some bytes have the same numbers, like
+			// the cursor keys, which end the editing of this field)
+			return qtrue;
 		}
 		else
 		{
@@ -10257,6 +10287,11 @@ qboolean Item_TextField_HandleKey(itemDef_t *item, int key)
 
 			if ( key == A_INSERT || key == A_KP_0 )
 			{
+				if ( ui.Key_IsDown( A_SHIFT ) || ui.Key_IsDown( A_SHIFT2 ) )	// shift-insert is paste
+				{
+					Item_TextField_Paste( item );
+					return qtrue;
+				}
 				DC->setOverstrikeMode((qboolean)(!DC->getOverstrikeMode()));
 				return qtrue;
 			}
