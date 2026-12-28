@@ -2491,6 +2491,9 @@ Q_EXPORT refexport_t* QDECL GetRefAPI ( int apiVersion, refimport_t *rimp ) {
 	re.Font_HeightPixels = RE_Font_HeightPixels;
 	re.Font_StrLenPixels = RE_Font_StrLenPixels;
 	re.Font_DrawString = RE_Font_DrawString;
+#ifndef JK2_MODE
+	re.Font_DrawStringF = RE_Font_DrawStringF;
+#endif
 	re.Font_StrLenChars = RE_Font_StrLenChars;
 	re.Language_IsAsian = Language_IsAsian;
 	re.Language_UsesSpaces = Language_UsesSpaces;

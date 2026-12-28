@@ -196,6 +196,7 @@ set(SPRend2Defines ${SharedDefines} "RENDERER" "REND2_SP" "REND2_SP_GORE")
 
 if(BuildSPRend2)
 	add_sp_renderer_project(${SPRend2} "SP Rend2 Renderer" ${SPEngine} ${JKAInstallDir} ${JKASPClientComponent})
+	jae_target_use_freetype(${SPRend2})
 endif(BuildSPRend2)
 if(BuildJK2SPRdRend2)
 	set(SPRend2Defines ${SPRend2Defines} "JK2_MODE")

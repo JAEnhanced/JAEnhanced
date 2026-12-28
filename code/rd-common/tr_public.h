@@ -381,6 +381,10 @@ typedef struct {
 	// Performance analysis (perform anal)
 	void		(*G2Time_ResetTimers)(void);
 	void		(*G2Time_ReportTimers)(void);
+#ifndef JK2_MODE
+	// Font_DrawString at a fractional virtual-screen position
+	void	(*Font_DrawStringF)(float x, float y, const char *s, const float *rgba, const int iFontHandle, int iMaxPixelWidth, const float scale, const float fAspectCorrection);
+#endif
 } refexport_t;
 
 // this is the only function actually exported at the linker level

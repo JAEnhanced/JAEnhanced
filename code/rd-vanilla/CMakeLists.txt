@@ -197,6 +197,7 @@ if(BuildSPRdVanilla OR BuildJK2SPRdVanilla)
 
 	if(BuildSPRdVanilla)
 		add_sp_renderer_project(${SPRDVanillaRenderer} "SP Vanilla Renderer" ${SPEngine} ${JKAInstallDir} ${JKASPClientComponent})
+		jae_target_use_freetype(${SPRDVanillaRenderer})
 	endif(BuildSPRdVanilla)
 	if(BuildJK2SPRdVanilla)
 		set(SPRDVanillaDefines ${SPRDVanillaDefines} "JK2_MODE")
