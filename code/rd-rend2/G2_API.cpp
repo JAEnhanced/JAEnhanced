@@ -736,7 +736,7 @@ void G2API_CleanGhoul2Models(CGhoul2Info_v& ghoul2)
 #ifdef _G2_GORE
 	G2API_ClearSkinGore(ghoul2);
 #endif
-	ghoul2.~CGhoul2Info_v();
+	ghoul2.Clean();
 }
 
 qhandle_t G2API_PrecacheGhoul2Model(const char *fileName)
@@ -2258,7 +2258,7 @@ void G2API_LoadSaveCodeDestructGhoul2Info(CGhoul2Info_v &ghoul2)
 #ifdef _G2_GORE
 	G2API_ClearSkinGore ( ghoul2 );
 #endif
-	ghoul2.~CGhoul2Info_v();	// so I can load junk over it then memset to 0 without orphaning
+	ghoul2.Clean();
 }
 
 //see if surfs have any shader info...

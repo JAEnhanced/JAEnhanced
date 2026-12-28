@@ -22,7 +22,8 @@ along with this program; if not, see <http://www.gnu.org/licenses/>.
 ===========================================================================
 */
 
-#pragma once
+#if !defined(TR_LOCAL_H_INC)
+#define TR_LOCAL_H_INC
 
 #include "../qcommon/q_shared.h"
 #include "../qcommon/qfiles.h"
@@ -998,6 +999,11 @@ typedef struct {
 	// A rectangular texture representing the normally rendered scene.
 	GLuint					sceneImage;
 
+	// Gamma correction using vertex/pixel programs
+	GLuint					gammaCorrectLUTImage;
+	GLuint					gammaCorrectVtxShader;
+	GLuint					gammaCorrectPxShader;
+
 	// Image used to downsample and blur scene to.	- AReis
 	GLuint					blurImage;
 
@@ -1164,6 +1170,7 @@ extern cvar_t	*r_fullscreen;
 extern cvar_t	*r_noborder;			// disable border in windowed mode
 extern cvar_t	*r_centerWindow;		// override vid_x/ypos and center the window
 extern cvar_t	*r_gamma;
+extern cvar_t	*r_gammaShaders;
 extern cvar_t	*r_displayRefresh;		// optional display refresh option
 extern cvar_t	*r_ignorehwgamma;		// overrides hardware gamma capabilities
 
@@ -1361,6 +1368,7 @@ image_t		*R_CreateImage( const char *name, const byte *pic, int width, int heigh
 qboolean	R_GetModeInfo( int *width, int *height, int mode );
 
 void		R_SetColorMappings( void );
+void		R_SetGammaCorrectionLUT();
 void		R_GammaCorrect( byte *buffer, int bufSize );
 
 void	R_ImageList_f( void );
@@ -1874,3 +1882,4 @@ void RB_DrawSurfaceSprites( shaderStage_t *stage, shaderCommands_t *input);
 
 
 void Create_Matrix(const float *angle, mdxaBone_t *matrix);
+#endif // TR_LOCAL_H_INC
