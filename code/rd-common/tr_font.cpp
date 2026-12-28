@@ -86,7 +86,7 @@ struct FontProfileScope_t
 //
 // When the main font has no glyph for a codepoint, these faces are searched
 // in order and the winning glyph is rasterized into the SAME atlas, at the
-// host font's size. Semicolon/space separated file names, eg "notoemoji".
+// host font's size. That goes for the game's bitmap fonts too. Semicolon/space separated file names, eg "notoemoji".
 //
 #define FONT_MAX_FALLBACKS	8
 
@@ -554,6 +554,7 @@ private:
 	TTFAtlasPage_t	m_TTFColorPages[TTF_ATLAS_MAX_PAGES];	// identity-colour pages for emoji/colour glyphs
 	int				m_iTTFNumColorPages;
 	int				m_iTTFAtlasSize;		// width and height of this font's atlas pages
+	int				m_iTTFOversample;		// fallback glyphs of a bitmap font: rasterized this many times larger than its glyphs
 	bool			m_bTTFAtlasFull;
 	TTFGlyphMap_t	m_TTFGlyphs;
 	TTFGlyph_t*		m_TTFDirect[TTF_DIRECT_GLYPHS];	// m_TTFGlyphs entries of the low codepoints, NULL until cached
@@ -563,6 +564,9 @@ private:
 	TTFGlyph_t* TTF_CacheGlyph(unsigned int uiLetter);
 	TTFGlyph_t* TTF_RenderGlyphIndex(FT_Face pFace, FT_UInt uiGlyphIndex, unsigned int uiCacheKey);
 	TTFAtlasPage_t* TTF_AllocAtlasSpace(int iWidth, int iHeight, int* piX, int* piY, bool bColor);
+	void TTF_SetAtlasSize(int iPixelSize);
+	bool TTF_PlaceGlyph(TTFGlyph_t& entry, std::vector<byte>& rgba, int iW, int iH, int iLeft, int iTop, int iAdvance, bool bColor);
+	const glyphInfo_t* GetFallbackLetter(unsigned int uiLetter, int* piShader);
 #endif
 
 public:
@@ -628,6 +632,7 @@ public:
 	const int GetLetterWidth(const unsigned int uiLetter);
 	const int GetLetterHorizAdvance(const unsigned int uiLetter);
 	const int GetShader(void) const { return(mShader); }
+	bool IsScaledSBCSGlyph(const glyphInfo_t *pGlyph) const { return m_fAltSBCSFontScaleFactor != -1 && pGlyph == &m_AsianGlyph; }
 
 #ifdef JK2_MODE
 	void FlagNoAsianGlyphs(void) { m_hAsianShaders[0] = 0; m_iAsianLanguageLoaded = -1; }	// used during constructor
@@ -1238,7 +1243,7 @@ static unsigned int Font_LegacyByteToUnicode( unsigned int uiByte )
 }
 
 // ...and back again for the bitmap fonts, whose glyphs sit in codepage slots.
-// A character the codepage has no slot for shows as a question mark.
+// Returns 0 for a character the codepage has no slot for.
 //
 static unsigned int Font_UnicodeToLegacyByte( unsigned int uiLetter )
 {
@@ -1258,7 +1263,7 @@ static unsigned int Font_UnicodeToLegacyByte( unsigned int uiLetter )
 			{
 				if (g_cp1251[i] == uiLetter) return 0x80 + i;
 			}
-			return '?';
+			return 0;
 		case ePolish:
 		case eHungarian:
 		case eCzech:
@@ -1267,7 +1272,7 @@ static unsigned int Font_UnicodeToLegacyByte( unsigned int uiLetter )
 			{
 				if (g_cp1250[i] == uiLetter) return 0x80 + i;
 			}
-			return '?';
+			return 0;
 		case eWestern:
 			for (int i = 0; i < 32; i++)
 			{
@@ -1277,7 +1282,7 @@ static unsigned int Font_UnicodeToLegacyByte( unsigned int uiLetter )
 		default:
 			break;
 	}
-	return (uiLetter <= 0xFF) ? uiLetter : '?';
+	return (uiLetter <= 0xFF) ? uiLetter : 0;
 }
 
 // takes char *, returns integer char at that point, and advances char * on by enough bytes to move
@@ -1634,6 +1639,7 @@ CFontInfo::CFontInfo(const char *_fontName)
 	m_iTTFNumColorPages = 0;
 	memset(m_TTFColorPages, 0, sizeof(m_TTFColorPages));
 	m_iTTFAtlasSize = TTF_ATLAS_SIZE;
+	m_iTTFOversample = 1;
 	m_bTTFAtlasFull = false;
 	memset(m_TTFDirect, 0, sizeof(m_TTFDirect));
 	m_uiTTFPrecachedBlocks = 0;
@@ -1720,6 +1726,14 @@ CFontInfo::CFontInfo(const char *_fontName)
 #endif
 	{
 	mShader = RE_RegisterShaderNoMip(m_sFontName);
+#ifdef USE_FREETYPE
+	if (mPointSize > 0)
+	{
+		// letters it lacks come from r_fontFallbacks, at the display's resolution
+		m_iTTFOversample = Com_Clampi(1, 8, (int)ceilf((float)glConfig.vidHeight / SCREEN_HEIGHT));
+		TTF_SetAtlasSize(mPointSize * m_iTTFOversample);
+	}
+#endif
 	}
 
 	FlagNoAsianGlyphs();
@@ -1907,12 +1921,23 @@ bool CFontInfo::TTF_Init(const char* psName)
 		mDescender = mHeight - mAscender;
 	}
 
-	// size the atlas pages so that the glyphs of ordinary text end up on one
-	// page: quads are only batched into a single draw while their shader (ie
-	// their page) stays the same. Matters for the hi-res variants, whose
-	// glyphs are several times larger than the base font's...
+	TTF_SetAtlasSize(iPointSize);
+
+	mbRoundCalcs = false;
+	m_bTTF = true;
+
+	return true;
+}
+
+// size the atlas pages so that the glyphs of ordinary text end up on one
+// page: quads are only batched into a single draw while their shader (ie
+// their page) stays the same. Matters for the hi-res variants, whose
+// glyphs are several times larger than the base font's...
+//
+void CFontInfo::TTF_SetAtlasSize(int iPixelSize)
+{
 	m_iTTFAtlasSize = TTF_ATLAS_SIZE;
-	while (m_iTTFAtlasSize < TTF_ATLAS_MAX_SIZE && iPointSize * 18 > m_iTTFAtlasSize)
+	while (m_iTTFAtlasSize < TTF_ATLAS_MAX_SIZE && iPixelSize * 18 > m_iTTFAtlasSize)
 	{
 		m_iTTFAtlasSize <<= 1;
 	}
@@ -1920,11 +1945,6 @@ bool CFontInfo::TTF_Init(const char* psName)
 	{
 		m_iTTFAtlasSize >>= 1;
 	}
-
-	mbRoundCalcs = false;
-	m_bTTF = true;
-
-	return true;
 }
 
 // simple shelf packer over up to TTF_ATLAS_MAX_PAGES atlas textures...
@@ -2280,7 +2300,7 @@ static inline bool Font_IsRegionalIndicator(unsigned int cp)
 //
 const glyphInfo_t* CFontInfo::GetSequenceGlyph(unsigned int uiFirst, const char** ppsText, int* piShader /* = NULL */)
 {
-	if (!m_bTTF || !m_ftFace || !ppsText || !*ppsText)
+	if (!ppsText || !*ppsText || !r_useFreeType || !r_useFreeType->integer)
 	{
 		return NULL;
 	}
@@ -2366,7 +2386,7 @@ const glyphInfo_t* CFontInfo::GetSequenceGlyph(unsigned int uiFirst, const char*
 	// ---- pick the face that owns the base codepoint (same walk as TTF_CacheGlyph) ----
 	FT_Face pFace = m_ftFace;
 	int iFaceId = 0;
-	if (FT_Get_Char_Index(pFace, seq[0]) == 0)
+	if (!pFace || FT_Get_Char_Index(pFace, seq[0]) == 0)
 	{
 		if (!g_bFallbacksLoaded)
 		{
@@ -2379,7 +2399,7 @@ const glyphInfo_t* CFontInfo::GetSequenceGlyph(unsigned int uiFirst, const char*
 			{
 				pFace = g_FallbackFaces[i];
 				iFaceId = 1 + i;
-				FT_Set_Pixel_Sizes(pFace, 0, mPointSize);
+				FT_Set_Pixel_Sizes(pFace, 0, mPointSize * m_iTTFOversample);
 				break;
 			}
 		}
@@ -2497,15 +2517,10 @@ TTFGlyph_t* CFontInfo::TTF_CacheGlyph(unsigned int uiLetter)
 		}
 	}
 
-	if (!m_ftFace)
-	{
-		return NULL;
-	}
-
 	// first use of an alphabetic block: rasterize every glyph the font has in
 	// it right away, so they reach the GPU as a few large uploads here rather
 	// than trickling in one at a time as text using them shows up...
-	if (uiLetter < TTF_PRECACHE_LIMIT)
+	if (m_ftFace && uiLetter < TTF_PRECACHE_LIMIT)
 	{
 		const uint64_t uiBlockBit = (uint64_t)1 << (uiLetter >> 7);
 		if (!(m_uiTTFPrecachedBlocks & uiBlockBit))
@@ -2524,12 +2539,13 @@ TTFGlyph_t* CFontInfo::TTF_CacheGlyph(unsigned int uiLetter)
 	}
 
 	FT_Face pFace = m_ftFace;
-	FT_UInt uiGlyphIndex = FT_Get_Char_Index(pFace, uiLetter);
+	FT_UInt uiGlyphIndex = pFace ? FT_Get_Char_Index(pFace, uiLetter) : 0;
 
 	if (uiGlyphIndex == 0)
 	{
 		// main font lacks this codepoint: walk the fallback chain. If nothing
-		// has it either, we render the main font's ".notdef" box (tofu)...
+		// has it either, we render the main font's ".notdef" box (tofu), or
+		// report it missing when the main font is a bitmap one...
 		//
 		if (!g_bFallbacksLoaded)
 		{
@@ -2543,13 +2559,13 @@ TTFGlyph_t* CFontInfo::TTF_CacheGlyph(unsigned int uiLetter)
 			{
 				pFace = g_FallbackFaces[i];
 				uiGlyphIndex = uiIdx;
-				FT_Set_Pixel_Sizes(pFace, 0, mPointSize);	// match the host font's size (incl. hi-res variants)
+				FT_Set_Pixel_Sizes(pFace, 0, mPointSize * m_iTTFOversample);	// match the host font's size (incl. hi-res variants)
 				break;
 			}
 		}
 	}
 
-	TTFGlyph_t* pEntry = TTF_RenderGlyphIndex(pFace, uiGlyphIndex, uiLetter);
+	TTFGlyph_t* pEntry = pFace ? TTF_RenderGlyphIndex(pFace, uiGlyphIndex, uiLetter) : NULL;
 	if (!pEntry)
 	{
 		// (broken glyph, atlas full...) cache the failure as well, or every
@@ -2686,25 +2702,8 @@ TTFGlyph_t* CFontInfo::TTF_RenderGlyphIndex(FT_Face pFace, FT_UInt uiGlyphIndex,
 					}
 				}
 
-				int iX, iY;
-				TTFAtlasPage_t* pPage = TTF_AllocAtlasSpace(iW, iH, &iX, &iY, true);
-				if (pPage)
+				if (TTF_PlaceGlyph(entry, rgba, iW, iH, iXMin, iYMax, iAdvance ? iAdvance : iW + 1, true))
 				{
-					TTF_QueueUpload(pPage->pImage, iX, iY, iW, iH, rgba);
-
-					entry.glyph.s = (float)iX / (float)m_iTTFAtlasSize;
-					entry.glyph.t = (float)iY / (float)m_iTTFAtlasSize;
-					entry.glyph.s2 = (float)(iX + iW) / (float)m_iTTFAtlasSize;
-					entry.glyph.t2 = (float)(iY + iH) / (float)m_iTTFAtlasSize;
-					entry.hShader = pPage->hShader;
-					entry.hShadowShader = pPage->hShadowShader;
-
-					entry.glyph.width = iW;
-					entry.glyph.height = iH;
-					entry.glyph.horizAdvance = iAdvance ? iAdvance : iW + 1;
-					entry.glyph.horizOffset = iXMin;
-					entry.glyph.baseline = iYMax;
-
 					m_TTFGlyphs[uiCacheKey] = entry;
 					return &m_TTFGlyphs[uiCacheKey];
 				}
@@ -2735,13 +2734,6 @@ TTFGlyph_t* CFontInfo::TTF_RenderGlyphIndex(FT_Face pFace, FT_UInt uiGlyphIndex,
 
 	if (iW > 0 && iH > 0)
 	{
-		int iX, iY;
-		TTFAtlasPage_t* pPage = TTF_AllocAtlasSpace(iW, iH, &iX, &iY, false);
-		if (!pPage)
-		{
-			return NULL;
-		}
-
 		// expand FreeType's 8-bit coverage bitmap into white RGBA...
 		//
 		std::vector<byte> rgba((size_t)iW * iH * 4);
@@ -2758,29 +2750,108 @@ TTFGlyph_t* CFontInfo::TTF_RenderGlyphIndex(FT_Face pFace, FT_UInt uiGlyphIndex,
 				pDst[iCol * 4 + 3] = bMono ? ((pSrc[iCol >> 3] & (0x80 >> (iCol & 7))) ? 255 : 0) : pSrc[iCol];
 			}
 		}
-		TTF_QueueUpload(pPage->pImage, iX, iY, iW, iH, rgba);
-
-		entry.glyph.s = (float)iX / (float)m_iTTFAtlasSize;
-		entry.glyph.t = (float)iY / (float)m_iTTFAtlasSize;
-		entry.glyph.s2 = (float)(iX + iW) / (float)m_iTTFAtlasSize;
-		entry.glyph.t2 = (float)(iY + iH) / (float)m_iTTFAtlasSize;
-		entry.hShader = pPage->hShader;
-		entry.hShadowShader = pPage->hShadowShader;
+		if (!TTF_PlaceGlyph(entry, rgba, iW, iH, pSlot->bitmap_left, pSlot->bitmap_top, (int)(pSlot->advance.x >> 6), false))
+		{
+			return NULL;
+		}
 	}
-	else if (m_iTTFNumPages > 0)
+	else
 	{
-		entry.hShader = m_TTFPages[0].hShader;	// eg space: no bitmap, any page will do
-		entry.hShadowShader = m_TTFPages[0].hShadowShader;
+		if (m_iTTFNumPages > 0)
+		{
+			entry.hShader = m_TTFPages[0].hShader;	// eg space: no bitmap, any page will do
+			entry.hShadowShader = m_TTFPages[0].hShadowShader;
+		}
+		entry.glyph.horizAdvance = ((int)(pSlot->advance.x >> 6) + m_iTTFOversample / 2) / m_iTTFOversample;
 	}
-
-	entry.glyph.width = iW;
-	entry.glyph.height = iH;
-	entry.glyph.horizAdvance = (int)(pSlot->advance.x >> 6);
-	entry.glyph.horizOffset = pSlot->bitmap_left;
-	entry.glyph.baseline = pSlot->bitmap_top;
 
 	m_TTFGlyphs[uiCacheKey] = entry;
 	return &m_TTFGlyphs[uiCacheKey];
+}
+
+// Puts a rasterized glyph (RGBA, iW x iH, its top left corner at iLeft, iTop
+// from the pen position, y up) into the atlas and fills in its glyphInfo_t.
+//
+// Glyph metrics are whole numbers in the font's own size. A bitmap font's
+// fallback glyphs are rasterized m_iTTFOversample times larger than that, so
+// they get transparent edges that bring them out to whole units.
+//
+bool CFontInfo::TTF_PlaceGlyph(TTFGlyph_t& entry, std::vector<byte>& rgba, int iW, int iH, int iLeft, int iTop, int iAdvance, bool bColor)
+{
+	const int n = m_iTTFOversample;
+	const int iUnitLeft = (int)floorf((float)iLeft / n);
+	const int iUnitTop = (int)ceilf((float)iTop / n);
+	const int iPadLeft = iLeft - iUnitLeft * n;
+	const int iPadTop = iUnitTop * n - iTop;
+	const int iUnitW = (iPadLeft + iW + n - 1) / n;
+	const int iUnitH = (iPadTop + iH + n - 1) / n;
+	const int iFullW = iUnitW * n;
+	const int iFullH = iUnitH * n;
+
+	int iX, iY;
+	TTFAtlasPage_t* pPage = TTF_AllocAtlasSpace(iFullW, iFullH, &iX, &iY, bColor);
+	if (!pPage)
+	{
+		return false;
+	}
+
+	if (n == 1)
+	{
+		TTF_QueueUpload(pPage->pImage, iX, iY, iW, iH, rgba);
+	}
+	else
+	{
+		// (white rather than black under the transparent edges of text, which
+		// texture filtering would otherwise darken)
+		std::vector<byte> padded((size_t)iFullW * iFullH * 4, bColor ? 0 : 255);
+		if (!bColor)
+		{
+			for (size_t i = 3; i < padded.size(); i += 4)
+			{
+				padded[i] = 0;
+			}
+		}
+		for (int iRow = 0; iRow < iH; iRow++)
+		{
+			memcpy(&padded[((size_t)(iPadTop + iRow) * iFullW + iPadLeft) * 4], &rgba[(size_t)iRow * iW * 4], (size_t)iW * 4);
+		}
+		TTF_QueueUpload(pPage->pImage, iX, iY, iFullW, iFullH, padded);
+	}
+
+	entry.glyph.s = (float)iX / (float)m_iTTFAtlasSize;
+	entry.glyph.t = (float)iY / (float)m_iTTFAtlasSize;
+	entry.glyph.s2 = (float)(iX + iFullW) / (float)m_iTTFAtlasSize;
+	entry.glyph.t2 = (float)(iY + iFullH) / (float)m_iTTFAtlasSize;
+	entry.glyph.width = iUnitW;
+	entry.glyph.height = iUnitH;
+	entry.glyph.horizAdvance = (iAdvance + n / 2) / n;
+	entry.glyph.horizOffset = iUnitLeft;
+	entry.glyph.baseline = iUnitTop;
+	entry.hShader = pPage->hShader;
+	entry.hShadowShader = pPage->hShadowShader;
+	return true;
+}
+
+// a letter this bitmap font has no glyph for, from r_fontFallbacks. NULL when
+// no fallback font has it either
+//
+const glyphInfo_t* CFontInfo::GetFallbackLetter(unsigned int uiLetter, int* piShader)
+{
+	if (m_bTTF || !r_useFreeType || !r_useFreeType->integer)
+	{
+		return NULL;
+	}
+
+	const TTFGlyph_t* pEntry = TTF_CacheGlyph(uiLetter);
+	if (!pEntry)
+	{
+		return NULL;
+	}
+	if (piShader)
+	{
+		*piShader = (g_bFontShadowPass && pEntry->hShadowShader) ? pEntry->hShadowShader : pEntry->hShader;
+	}
+	return &pEntry->glyph;
 }
 
 const glyphInfo_t* CFontInfo::TTF_GetLetter(const unsigned int uiLetterIn, int* piShader)
@@ -3150,7 +3221,20 @@ const glyphInfo_t *CFontInfo::GetLetter(const unsigned int uiLetter, int *piShad
 
 	// characters arrive as Unicode: map them back onto the codepage slots the
 	// bitmap fonts of this language use
-	const unsigned int uiSlot = Font_UnicodeToLegacyByte( uiLetter );
+	unsigned int uiSlot = Font_UnicodeToLegacyByte( uiLetter );
+
+	// (the stock fonts leave many of the slots above 0x7F empty)
+	if ( uiLetter >= 0x80 && ( !uiSlot || !mGlyphs[uiSlot & 0xff].width ) )
+	{
+#ifdef USE_FREETYPE
+		const glyphInfo_t *pFallback = GetFallbackLetter( uiLetter, piShader );
+		if ( pFallback )
+		{
+			return pFallback;
+		}
+#endif
+		uiSlot = '?';
+	}
 
 	const glyphInfo_t* pGlyph = &mGlyphs[uiSlot & 0xff];
 	//
@@ -3601,7 +3685,7 @@ void RE_Font_DrawString(int ox, int oy, const char *psText, const float *rgba, c
 			pLetter = curfont->GetLetter( uiLetter, &hShader );			// Description of pLetter
 			if(!pLetter->width)
 			{
-				pLetter = curfont->GetLetter('.');
+				pLetter = curfont->GetLetter('.', &hShader);
 			}
 
 			float fThisScale = uiLetter > 255 ? fScaleAsian : fScale;
@@ -3827,7 +3911,7 @@ void RE_Font_DrawStringF(float ox, float oy, const char *psText, const float *rg
 			}
 			if(!pLetter->width)
 			{
-				pLetter = curfont->GetLetter('.');
+				pLetter = curfont->GetLetter('.', &hShader);
 			}
 
 			float fThisScale = uiLetter > (unsigned)g_iNonScaledCharRange ? fScaleAsian : fScale;
@@ -3846,7 +3930,7 @@ void RE_Font_DrawStringF(float ox, float oy, const char *psText, const float *rg
 				// this 'mbRoundCalcs' stuff is crap, but the only way to make the font code work. Sigh...
 				//
 				fy = foy - (curfont->mbRoundCalcs ? Round(pLetter->baseline * fThisScale) : pLetter->baseline * fThisScale);
-				if (curfont->m_fAltSBCSFontScaleFactor != -1)
+				if (curfont->IsScaledSBCSGlyph(pLetter))
 				{
 					fy += 3.0f; // I'm sick and tired of going round in circles trying to do this legally, so bollocks to it
 				}
@@ -4006,7 +4090,7 @@ void R_InitFonts(void)
 
 	r_fontCodepage = ri.Cvar_Get("r_fontCodepage", "0", CVAR_ARCHIVE_ND, "Windows codepage of text that is not UTF-8 (chat and names from other clients, old string files): 1250, 1251 or 1252; 0 = by se_language");
 #ifdef USE_FREETYPE
-	r_fontFallbacks = ri.Cvar_Get("r_fontFallbacks", "arialnb;twemoji;dejavusans-bold;wqy-zenhei;notosansthai-bold", CVAR_ARCHIVE_ND | CVAR_LATCH, "Fonts searched, in order, for glyphs a TTF font lacks; ones that are not installed are skipped");
+	r_fontFallbacks = ri.Cvar_Get("r_fontFallbacks", "arialnb;twemoji;dejavusans-bold;wqy-zenhei;notosansthai-bold", CVAR_ARCHIVE_ND | CVAR_LATCH, "Fonts searched, in order, for characters the other fonts lack, the game's bitmap fonts included; ones that are not installed are skipped");
 #endif
 
 #ifdef USE_FREETYPE
