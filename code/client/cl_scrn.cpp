@@ -183,6 +183,19 @@ void SCR_DrawSmallChar( int x, int y, int ch ) {
 
 }
 
+/*
+** SCR_DrawFontString
+** re.Font_DrawString at a fractional virtual-screen position: text laid out
+** one cell at a time is evenly spaced only if positions keep their fractions.
+*/
+void SCR_DrawFontString( float x, float y, const char *text, const float *rgba, int font, int iCharLimit, float scale, float aspect ) {
+#ifndef JK2_MODE
+	re.Font_DrawStringF( x, y, text, rgba, font, iCharLimit, scale, aspect );
+#else
+	re.Font_DrawString( (int)x, (int)y, text, rgba, font, iCharLimit, scale, aspect );
+#endif
+}
+
 
 
 /*

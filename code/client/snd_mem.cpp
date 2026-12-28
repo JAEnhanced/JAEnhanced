@@ -775,6 +775,14 @@ static qboolean S_LoadSound_FileLoadAndNameAdjuster(char *psFilename, byte **pDa
 		{
 			strncpy(psVoice,"chr_e",5);	// same number of letters as "chars"
 		}
+		else if (s_language && Q_stricmp("UKRAINIAN",s_language->string)==0)
+		{
+			strncpy(psVoice,"chr_u",5);	// (community dubs: no slots of their own in the original game)
+		}
+		else if (s_language && Q_stricmp("CZECH",s_language->string)==0)
+		{
+			strncpy(psVoice,"chr_c",5);
+		}
 		else
 		{
 			psVoice = NULL;	// use this ptr as a flag as to whether or not we substituted with a foreign version

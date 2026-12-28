@@ -936,7 +936,17 @@ void CL_InitRenderer( void ) {
 
 	// load character sets
 	cls.charSetShader = re.RegisterShaderNoMip("gfx/2d/charsgrid_med");
-	cls.consoleFont = re.RegisterFont( "ocr_a" );
+	cvar_t *con_fontName = Cvar_Get( "con_fontName", "ocr_a", CVAR_ARCHIVE | CVAR_LATCH, "Console font: name or name@size" );
+	cls.consoleFont = re.RegisterFont( con_fontName->string );
+	if ( !cls.consoleFont ) {
+		cls.consoleFont = re.RegisterFont( "ocr_a" );	// safety net: never leave the console fontless
+	}
+	// the console is drawn from the charset grid image; an outline font of the
+	// same name lets it be drawn in the same typeface at full resolution
+	cls.gridFont = 0;
+	if ( FS_ReadFile( "fonts/charsgrid_med.ttf", NULL ) > 0 || FS_ReadFile( "fonts/charsgrid_med.otf", NULL ) > 0 ) {
+		cls.gridFont = re.RegisterFont( "charsgrid_med" );
+	}
 	cls.whiteShader = re.RegisterShader( "white" );
 	cls.consoleShader = re.RegisterShader( "console" );
 	g_console_field_width = cls.glconfig.vidWidth / SMALLCHAR_WIDTH - 2;

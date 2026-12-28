@@ -207,6 +207,7 @@ typedef struct {
 	qhandle_t	whiteShader;
 	qhandle_t	consoleShader;
 	int			consoleFont;
+	int			gridFont;		// outline remake of the charset grid's typeface, 0 if there is none
 
 	// Cursor
 	qboolean	cursorActive;
@@ -395,6 +396,7 @@ void	SCR_DrawBigStringColor( int x, int y, const char *s, vec4_t color, qboolean
 void	SCR_DrawSmallStringExt( int x, int y, const char *string, float *setColor, qboolean forceColor, qboolean noColorEscape );
 void	SCR_DrawBigChar( int x, int y, int ch );
 void	SCR_DrawSmallChar( int x, int y, int ch );
+void	SCR_DrawFontString( float x, float y, const char *text, const float *rgba, int font, int iCharLimit, float scale, float aspect );	// virtual 640x480 units, fractions kept
 
 #ifdef JK2_MODE
 void	SCR_PrecacheScreenshot();

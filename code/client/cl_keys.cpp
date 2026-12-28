@@ -399,6 +399,87 @@ x, y, amd width are in pixels
 ===================
 */
 extern console_t con;
+qboolean Con_UseFontSystem(void);	// cl_console.cpp
+int Con_FontMode(void);
+float Con_FontAspect(void);
+float Con_FontScale(int iFontIndex);
+float Con_FontStrWidth(const char *psText, int iFontIndex, float fScale);
+
+// con_useFont 1: the charset grid keeps drawing single-byte characters exactly
+// as before, multi-byte UTF-8 characters go through the font system. Each
+// character sits on the grid column that follows the one before it.
+static void Field_DrawGridded( const char *str, int cursorBytes, int x, int y, qboolean showCursor ) {
+	const int	iFont = cls.consoleFont;
+	const float	fCellW = con.charWidth * con.xadjust;	// virtual units
+	const float	fScale = Con_FontScale( iFont );
+	const char	*p = str;
+	int			column = 0;
+	int			cursorColumn = -1;
+	char		seq[8];
+
+	for (;;) {
+		int advance = 1;
+
+		if ( cursorColumn < 0 && p - str >= cursorBytes ) {
+			cursorColumn = column;
+		}
+		if ( !*p ) {
+			break;
+		}
+
+		if ( *p & 0x80 ) {
+			Q_UTF8_ReadCharFromString( p, &advance );
+		}
+
+		if ( advance == 1 ) {
+			re.SetColor( colorWhite );
+			SCR_DrawSmallChar( x + column * con.charWidth, y, (unsigned char)*p );
+			column++;
+		} else {
+			memcpy( seq, p, advance );
+			seq[advance] = 0;
+			SCR_DrawFontString( con.xadjust * (x + column * con.charWidth), con.yadjust * y, seq, colorWhite, iFont, -1, fScale, Con_FontAspect() );
+			const int columns = (int)(Con_FontStrWidth( seq, iFont, fScale ) / fCellW + 0.5f);
+			column += (columns < 1) ? 1 : columns;
+		}
+		p += advance;
+	}
+
+	if ( showCursor && !((int)( cls.realtime >> 8 ) & 1) ) {
+		re.SetColor( colorWhite );
+		SCR_DrawSmallChar( x + cursorColumn * con.charWidth, y, kg.key_overstrikeMode ? 11 : 10 );
+	}
+	re.SetColor( NULL );
+}
+
+// the console field through the font system: drawn at the display's
+// resolution, UTF-8 capable, the cursor at the measured width of the text before it
+static void Field_FontDraw( const char *str, int cursorBytes, int x, int y, int font, qboolean showCursor ) {
+	const float	fScale = Con_FontScale( font );
+	const float	fAspect = Con_FontAspect();
+	const float	fX = con.xadjust * x, fY = con.yadjust * y;
+
+	SCR_DrawFontString( fX, fY, str, colorWhite, font, -1, fScale, fAspect );
+
+	if ( showCursor && !((int)( cls.realtime >> 8 ) & 1) ) {
+		char	sToCursor[MAX_STRING_CHARS];
+
+		Q_strncpyz( sToCursor, str, sizeof( sToCursor ) );
+		sToCursor[Com_Clampi( 0, strlen( str ), cursorBytes )] = 0;
+
+		const float cursorX = fX + Con_FontStrWidth( sToCursor, font, fScale );
+		const float cursorW = con.charWidth * con.xadjust;
+		const float cellH = re.Font_HeightPixels( font, fScale );
+
+		if ( kg.key_overstrikeMode ) {
+			SCR_FillRect( cursorX, fY, cursorW, cellH, colorWhite );
+		} else {
+			SCR_FillRect( cursorX, fY + cellH, cursorW, 2.0f * con.yadjust, colorWhite );
+		}
+	}
+	re.SetColor( NULL );
+}
+
 void Field_VariableSizeDraw( field_t *edit, int x, int y, int size, qboolean showCursor, qboolean noColorEscape ) {
 	int		len;
 	int		drawLen;
@@ -423,6 +504,11 @@ void Field_VariableSizeDraw( field_t *edit, int x, int y, int size, qboolean sho
 		prestep = edit->scroll;
 	}
 
+	// never start or end inside a UTF-8 sequence
+	while ( prestep > 0 && Q_UTF8_IsContinuationByte( (byte)edit->buffer[prestep] ) ) {
+		prestep--;
+	}
+
 	if ( prestep + drawLen > len ) {
 		drawLen = len - prestep;
 	}
@@ -431,8 +517,30 @@ void Field_VariableSizeDraw( field_t *edit, int x, int y, int size, qboolean sho
 	if ( drawLen >= MAX_STRING_CHARS ) {
 		Com_Error( ERR_DROP, "drawLen >= MAX_STRING_CHARS" );
 	}
+	while ( drawLen > 0 && Q_UTF8_IsContinuationByte( (byte)edit->buffer[prestep + drawLen] ) ) {
+		drawLen--;
+	}
 	memcpy( str, edit->buffer + prestep, drawLen );
 	str[ drawLen ] = 0;
+
+	if ( size == con.charWidth ) {
+		if ( Con_UseFontSystem() ) {
+			Field_FontDraw( str, edit->cursor - prestep, x, y, cls.consoleFont, showCursor );
+			return;
+		}
+		if ( Con_FontMode() == 1 ) {
+			if ( cls.gridFont ) {
+				Field_FontDraw( str, edit->cursor - prestep, x, y, cls.gridFont, showCursor );
+				return;
+			}
+			for ( i = 0; i < drawLen; i++ ) {
+				if ( str[i] & 0x80 ) {
+					Field_DrawGridded( str, edit->cursor - prestep, x, y, showCursor );
+					return;
+				}
+			}
+		}
+	}
 
 	// draw it
 	if ( size == con.charWidth ) {
@@ -498,10 +606,127 @@ void Field_Paste( field_t *edit ) {
 	while( *c )
 	{
 		uint32_t utf32 = ConvertUTF8ToUTF32( c, &c );
-		Field_CharEvent( edit, ConvertUTF32ToExpectedCharset( utf32 ) );
+		char encoded[4];
+		const int bytes = Sys_EncodeInputChar( utf32, encoded );
+		for ( int i = 0; i < bytes; i++ )
+			Field_CharEvent( edit, (int)(unsigned char)encoded[i] );
 	}
 
 	Z_Free( cbd );
+}
+
+/*
+==================
+Emoji grapheme clusters
+
+The renderer collapses ZWJ / variation-selector / flag / keycap sequences into
+a single glyph, so editing has to treat those byte runs as one character too:
+backspace, delete and the cursor keys otherwise land inside a sequence and it
+falls apart into components...
+==================
+*/
+static qboolean Field_IsSeqLinker(unsigned int cp) {
+	return (qboolean)(cp == 0x200D							// zero-width joiner
+		|| cp == 0xFE0E || cp == 0xFE0F						// variation selectors 15/16
+		|| (cp >= 0x1F3FB && cp <= 0x1F3FF)					// skin tone modifiers
+		|| cp == 0x20E3										// combining keycap
+		|| (cp >= 0xE0020 && cp <= 0xE007F));				// tag characters
+}
+
+static qboolean Field_IsRegionalIndicator(unsigned int cp) {
+	return (qboolean)(cp >= 0x1F1E6 && cp <= 0x1F1FF);
+}
+
+// start position of the codepoint immediately before iPos...
+static int Field_PrevCharStart(const char* psBuffer, int iPos) {
+	iPos--;
+	while (iPos > 0 && Q_UTF8_IsContinuationByte((byte)psBuffer[iPos])) {
+		iPos--;
+	}
+	return iPos;
+}
+
+// start of the emoji cluster (or single codepoint) that ends at iPos...
+static int Field_ClusterStart(const char* psBuffer, int iPos) {
+	int iAdvance;
+
+	if (iPos <= 0) {
+		return 0;
+	}
+
+	int iStart = Field_PrevCharStart(psBuffer, iPos);
+
+	for (;;) {
+		const unsigned int cp = Q_UTF8_ReadCharFromString(psBuffer + iStart, &iAdvance);
+
+		if (Field_IsSeqLinker(cp)) {
+			// linker glues to whatever precedes it...
+			if (iStart > 0) {
+				iStart = Field_PrevCharStart(psBuffer, iStart);
+				continue;
+			}
+			break;
+		}
+
+		if (iStart > 0) {
+			const int iPrev = Field_PrevCharStart(psBuffer, iStart);
+			const unsigned int cpPrev = Q_UTF8_ReadCharFromString(psBuffer + iPrev, &iAdvance);
+
+			if (cpPrev == 0x200D && iPrev > 0) {
+				iStart = Field_PrevCharStart(psBuffer, iPrev);	// consume "<base> ZWJ" and keep walking
+				continue;
+			}
+			if (Field_IsRegionalIndicator(cp) && Field_IsRegionalIndicator(cpPrev)) {
+				iStart = iPrev;	// flag = exactly two regional indicators
+			}
+		}
+		break;
+	}
+
+	return iStart;
+}
+
+// end position of the emoji cluster (or single codepoint) starting at iPos...
+static int Field_ClusterEnd(const char* psBuffer, int iPos, int iLen) {
+	int iAdvance;
+
+	if (iPos >= iLen) {
+		return iLen;
+	}
+
+	const unsigned int cpFirst = Q_UTF8_ReadCharFromString(psBuffer + iPos, &iAdvance);
+	int iEnd = iPos + iAdvance;
+	qboolean bRIPaired = qfalse;
+
+	while (iEnd < iLen) {
+		const unsigned int cp = Q_UTF8_ReadCharFromString(psBuffer + iEnd, &iAdvance);
+
+		if (cp == 0x200D) {
+			// joiner must be followed by another base codepoint...
+			int iAdvance2;
+			if (iEnd + iAdvance >= iLen) {
+				break;
+			}
+			const unsigned int cpNext = Q_UTF8_ReadCharFromString(psBuffer + iEnd + iAdvance, &iAdvance2);
+			if (!cpNext || Field_IsSeqLinker(cpNext)) {
+				break;
+			}
+			iEnd += iAdvance + iAdvance2;
+			continue;
+		}
+		if (Field_IsSeqLinker(cp)) {
+			iEnd += iAdvance;
+			continue;
+		}
+		if (!bRIPaired && Field_IsRegionalIndicator(cpFirst) && Field_IsRegionalIndicator(cp)) {
+			iEnd += iAdvance;
+			bRIPaired = qtrue;
+			continue;
+		}
+		break;
+	}
+
+	return iEnd;
 }
 
 /*
@@ -528,8 +753,9 @@ void Field_KeyDownEvent( field_t *edit, int key ) {
 
 	if ( key == A_DELETE ) {
 		if ( edit->cursor < len ) {
+			const int iEnd = Field_ClusterEnd( edit->buffer, edit->cursor, len );
 			memmove( edit->buffer + edit->cursor,
-				edit->buffer + edit->cursor + 1, len - edit->cursor );
+				edit->buffer + iEnd, len - iEnd + 1 );
 		}
 		return;
 	}
@@ -537,11 +763,11 @@ void Field_KeyDownEvent( field_t *edit, int key ) {
 	if ( key == A_CURSOR_RIGHT )
 	{
 		if ( edit->cursor < len ) {
-			edit->cursor++;
+			edit->cursor = Field_ClusterEnd( edit->buffer, edit->cursor, len );
 		}
 		if ( edit->cursor >= edit->scroll + edit->widthInChars && edit->cursor <= len )
 		{
-			edit->scroll++;
+			edit->scroll = edit->cursor - edit->widthInChars + 1;
 		}
 		return;
 	}
@@ -549,11 +775,11 @@ void Field_KeyDownEvent( field_t *edit, int key ) {
 	if ( key == A_CURSOR_LEFT )
 	{
 		if ( edit->cursor > 0 ) {
-			edit->cursor--;
+			edit->cursor = Field_ClusterStart( edit->buffer, edit->cursor );
 		}
 		if ( edit->cursor < edit->scroll )
 		{
-			edit->scroll--;
+			edit->scroll = edit->cursor;
 		}
 		return;
 	}
@@ -599,12 +825,13 @@ void Field_CharEvent( field_t *edit, int ch ) {
 
 	if ( ch == 'h' - 'a' + 1 )	{	// ctrl-h is backspace
 		if ( edit->cursor > 0 ) {
-			memmove( edit->buffer + edit->cursor - 1,
+			const int iStart = Field_ClusterStart( edit->buffer, edit->cursor );
+			memmove( edit->buffer + iStart,
 				edit->buffer + edit->cursor, len + 1 - edit->cursor );
-			edit->cursor--;
+			edit->cursor = iStart;
 			if ( edit->cursor < edit->scroll )
 			{
-				edit->scroll--;
+				edit->scroll = edit->cursor;
 			}
 		}
 		return;
@@ -631,8 +858,20 @@ void Field_CharEvent( field_t *edit, int ch ) {
 
 	if ( kg.key_overstrikeMode ) {
 		// - 2 to leave room for the leading slash and trailing \0
-		if ( edit->cursor == MAX_EDIT_LINE - 2 )
+		if ( len >= MAX_EDIT_LINE - 2 )
 			return;
+
+		// fed one byte at a time: a lead byte replaces the whole character under
+		// the cursor, the continuation bytes after it are just inserted
+		if ( !Q_UTF8_IsContinuationByte( (byte)ch ) && edit->buffer[edit->cursor] ) {
+			int iSeqLen = 1;
+			Q_UTF8_ReadCharFromString( edit->buffer + edit->cursor, &iSeqLen );
+			memmove( edit->buffer + edit->cursor,
+				edit->buffer + edit->cursor + iSeqLen, len - edit->cursor - iSeqLen + 1 );
+			len -= iSeqLen;
+		}
+		memmove( edit->buffer + edit->cursor + 1,
+			edit->buffer + edit->cursor, len + 1 - edit->cursor );
 		edit->buffer[edit->cursor] = ch;
 		edit->cursor++;
 	} else {	// insert mode
