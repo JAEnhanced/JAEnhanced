@@ -249,7 +249,7 @@ void CL_InitUI( void ) {
 	uii.R_Font_StrLenChars		= re.Font_StrLenChars;
 	uii.Language_IsAsian		= re.Language_IsAsian;
 	uii.Language_UsesSpaces		= re.Language_UsesSpaces;
-	uii.AnyLanguage_ReadCharFromString = re.AnyLanguage_ReadCharFromString;
+	uii.AnyLanguage_ReadCharFromString = CL_AnyLanguage_ReadCharFromString;
 
 #ifdef JK2_MODE
 	uii.SG_GetSaveImage			= SG_GetSaveImage;

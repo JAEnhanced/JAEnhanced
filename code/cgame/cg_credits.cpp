@@ -373,7 +373,7 @@ void CG_Credits_Init( const char *psStripReference, vec4_t *pv4Color)
 			{
 				// must be a letter...
 				//
-				// (the character's own bytes: the letter is Unicode whatever the text's encoding)
+				// (copy the character's own bytes: UTF-8 takes up to four)
 				Q_strcat(sLine, sizeof(sLine), va("%.*s", iAdvanceCount, psTextParse - iAdvanceCount));
 			}
 		}

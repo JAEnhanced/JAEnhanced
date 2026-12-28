@@ -100,7 +100,7 @@ const char *CG_DisplayBoxedText(int iBoxX, int iBoxY, int iBoxWidth, int iBoxHei
 				continue;	// unless it's a space at the start of a line, in which case ignore it.
 			}
 
-			// (the character's own bytes: the letter is Unicode whatever the string's encoding)
+			// (copy the character's own bytes: UTF-8 takes up to four)
 			Q_strcat(sLineForDisplay, sizeof(sLineForDisplay), va("%.*s", iAdvanceCount, psLastGood_s));
 
 			if (uiLetter == '\n')
@@ -311,7 +311,7 @@ void CG_CaptionText( const char *str, int sound)
 			continue;	// unless it's a space at the start of a line, in which case ignore it.
 		}
 
-		// (the character's own bytes: the letter is Unicode whatever the string's encoding)
+		// (copy the character's own bytes: UTF-8 takes up to four)
 		Q_strcat(cg.captionText[i],sizeof(cg.captionText[i]), va("%.*s", iAdvanceCount, psLastGood_s));
 
 		if (uiLetter == '\n')
@@ -536,7 +536,7 @@ void CG_ScrollText( const char *str, int iPixelWidth )
 			continue;	// unless it's a space at the start of a line, in which case ignore it.
 		}
 
-		// (the character's own bytes: the letter is Unicode whatever the string's encoding)
+		// (copy the character's own bytes: UTF-8 takes up to four)
 		Q_strcat(cg.printText[i],sizeof(cg.printText[i]), va("%.*s", iAdvanceCount, psLastGood_s));
 
 		// record last-good linebreak pos...  (ie if we've just concat'd a punctuation point (western or asian) or space)
@@ -743,7 +743,7 @@ void CG_DrawCenterString( void )
 			if (!uiLetter || uiLetter == '\n' || iOutIndex + iAdvanceCount >= (int)sizeof(linebuffer)){
 				break;
 			}
-			// (the character's own bytes: the letter is Unicode whatever the string's encoding)
+			// (copy the character's own bytes: UTF-8 takes up to four)
 			memcpy(&linebuffer[iOutIndex], psString, iAdvanceCount);
 			iOutIndex += iAdvanceCount;
 			psString += iAdvanceCount;
