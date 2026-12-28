@@ -312,6 +312,7 @@ extern	cvar_t	*cl_consoleShiftRequirement;
 //
 
 void CL_Init (void);
+unsigned int CL_LegacyByteToUnicode( byte ch );
 unsigned int CL_AnyLanguage_ReadCharFromString( char *psText, int *piAdvanceCount, qboolean *pbIsTrailingPunctuation );
 
 void CL_AddReliableCommand( const char *cmd );

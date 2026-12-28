@@ -1502,15 +1502,18 @@ unsigned int AnyLanguage_ReadCharFromString( char *psText, int *piAdvanceCount, 
 	// sequences decode as raw bytes, so legacy cp1251/SBCS text keeps working...
 	//
 	// (...except straight after a legacy byte: a capital and a symbol in the
-	// middle of a codepage word can pass for one UTF-8 character)
+	// middle of a codepage word can pass for one UTF-8 character. Not in the
+	// western codepage, which has no letters there that go together like that,
+	// and emoji are always taken: nothing in a codepage looks like those)
 	//
 	static const byte *psLegacyRunNext = NULL;
 
-	if ((psString[0] & 0x80) && psString != psLegacyRunNext)
+	if (psString[0] & 0x80)
 	{
 		int iUTF8Advance = 1;
 		unsigned int uiCode = Q_UTF8_ReadCharFromString((const char*)psString, &iUTF8Advance);
-		if (iUTF8Advance > 1)
+		if (iUTF8Advance > 1 && (psString != psLegacyRunNext || iUTF8Advance == 4
+			|| (uiCode >= 0x2600 && uiCode <= 0x27BF) || Font_LegacyLanguage() == eWestern))
 		{
 			*piAdvanceCount = iUTF8Advance;
 			if (pbIsTrailingPunctuation)
