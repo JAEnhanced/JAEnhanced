@@ -845,6 +845,150 @@ static qboolean S_LoadSound_DirIsAllowedToKeepMP3s( const char *psFilename )
 	return qfalse;
 }
 
+static qboolean S_IsLipSyncSound( const sfx_t *sfx ) {
+	return (qboolean)(strstr( sfx->sSoundName, "chars" ) != NULL);
+}
+
+static int S_LipFloatCompare( const void *a, const void *b ) {
+	const float fa = *(const float *)a, fb = *(const float *)b;
+	return (fa > fb) - (fa < fb);
+}
+
+// 2nd order filter, from the Audio EQ Cookbook
+typedef struct {
+	float b0, b1, b2, a1, a2;
+	float x1, x2, y1, y2;
+} lipBiquad_t;
+
+static void S_LipBiquadInit( lipBiquad_t *f, qboolean highpass, float freq, int rate ) {
+	const float w = 2.0f * M_PI * freq / rate;
+	const float alpha = sinf( w ) / (2.0f * 0.7071f);
+	const float c = cosf( w );
+	const float a0 = 1.0f + alpha;
+
+	f->b1 = (highpass ? -(1.0f + c) : (1.0f - c)) / a0;
+	f->b0 = f->b2 = (highpass ? (1.0f + c) : (1.0f - c)) / 2.0f / a0;
+	f->a1 = -2.0f * c / a0;
+	f->a2 = (1.0f - alpha) / a0;
+	f->x1 = f->x2 = f->y1 = f->y2 = 0.0f;
+}
+
+static float S_LipBiquad( lipBiquad_t *f, float x ) {
+	const float y = f->b0 * x + f->b1 * f->x1 + f->b2 * f->x2 - f->a1 * f->y1 - f->a2 * f->y2;
+	f->x2 = f->x1;
+	f->x1 = x;
+	f->y2 = f->y1;
+	f->y1 = y;
+	return y;
+}
+
+// Mouth openness for a voice line, per LIP_ENVELOPE_MS. Jaw opening follows the first vowel formant, so this uses
+// the loudness of 500-2000 Hz, where open vowels' formant sits and which hiss like s, sh and f mostly misses, in dB
+// from LIP_RANGE_DB below the line's loud vowels (closed) to LIP_HEADROOM_DB above them (wide open). Nasals like
+// m and n hum below 400 Hz with little above, so the mouth closes further while 80-400 Hz outweighs 500-2000 Hz.
+// Each moment's difference from the surrounding syllable or so is exaggerated, so the jaw moves on every
+// syllable. Everything is centred or run both ways, so it has no delay.
+void S_BuildLipEnvelope( sfx_t *sfx, const short *pcm, int numSamples, int rate ) {
+	const float		LIP_RANGE_DB = 18.0f;
+	const float		LIP_HEADROOM_DB = 3.0f;
+	const float		LIP_NASAL = 0.7f;		// dB closed per dB the hum outweighs the vowel band, past 2 dB
+	const float		LIP_CONTRAST = 0.5f;
+	const int		syllable = 100 / LIP_ENVELOPE_MS;	// windows each side
+	const float		silence = 0.001f;	// -60 dBFS
+	const float		smooth = expf( -(float)LIP_ENVELOPE_MS / 15.0f );	// 15 ms one-pole
+	const int		window = Q_max( 1, rate * LIP_ENVELOPE_MS / 1000 );
+	const int		count = (numSamples + window - 1) / window;
+	lipBiquad_t		midHigh, midLow, humHigh, humLow;
+	float			*mid, *hum, *db;
+	float			ref = 1.0f, y1, y2;
+	int				i, j, voiced = 0;
+
+	if ( sfx->lipEnvelope ) {
+		Z_Free( sfx->lipEnvelope );
+		sfx->lipEnvelope = NULL;
+		sfx->lipEnvelopeLen = 0;
+	}
+	if ( !pcm || count <= 0 ) {
+		return;
+	}
+
+	S_LipBiquadInit( &midHigh, qtrue, 500.0f, rate );
+	S_LipBiquadInit( &midLow, qfalse, Q_min( 2000.0f, rate * 0.45f ), rate );
+	S_LipBiquadInit( &humHigh, qtrue, 80.0f, rate );
+	S_LipBiquadInit( &humLow, qfalse, 400.0f, rate );
+	mid = (float *)Z_Malloc( count * sizeof( float ) * 3, TAG_TEMP_WORKSPACE, qfalse );
+	hum = mid + count;
+	db = hum + count;
+	for ( i = 0 ; i < count ; i++ ) {
+		const int	end = Q_min( numSamples, (i + 1) * window );
+		double		midSum = 0.0, humSum = 0.0;
+
+		for ( j = i * window ; j < end ; j++ ) {
+			const float x = pcm[j] / 32768.0f;
+			const float m = S_LipBiquad( &midLow, S_LipBiquad( &midHigh, x ) );
+			const float h = S_LipBiquad( &humLow, S_LipBiquad( &humHigh, x ) );
+			midSum += (double)m * m;
+			humSum += (double)h * h;
+		}
+		mid[i] = (float)sqrt( midSum / (end - i * window) );
+		hum[i] = (float)sqrt( humSum / (end - i * window) );
+	}
+
+	y1 = y2 = 0.0f;
+	for ( i = 0 ; i < count ; i++ ) {
+		mid[i] = y1 = smooth * y1 + (1.0f - smooth) * mid[i];
+		hum[i] = y2 = smooth * y2 + (1.0f - smooth) * hum[i];
+	}
+	y1 = y2 = 0.0f;
+	for ( i = count - 1 ; i >= 0 ; i-- ) {
+		mid[i] = y1 = smooth * y1 + (1.0f - smooth) * mid[i];
+		hum[i] = y2 = smooth * y2 + (1.0f - smooth) * hum[i];
+		if ( mid[i] > silence ) {
+			db[voiced++] = mid[i];
+		}
+	}
+
+	// loud vowels = 90th percentile of the voiced windows
+	if ( voiced ) {
+		qsort( db, voiced, sizeof( float ), S_LipFloatCompare );
+		ref = db[(voiced * 9) / 10];
+	}
+
+	for ( i = 0 ; i < count ; i++ ) {
+		if ( Q_max( mid[i], hum[i] ) <= silence ) {
+			db[i] = -1000.0f;
+			continue;
+		}
+		const float m = Q_max( mid[i], 1e-6f );
+		const float tilt = 20.0f * log10f( m / Q_max( hum[i], 1e-6f ) );
+		db[i] = 20.0f * log10f( m / ref ) + LIP_NASAL * Q_min( 0.0f, tilt + 2.0f );
+	}
+
+	sfx->lipEnvelope = (byte *)Z_Malloc( count, TAG_SND_RAWDATA, qfalse );
+	sfx->lipEnvelopeLen = count;
+	for ( i = 0 ; i < count ; i++ ) {
+		float level = db[i];
+
+		if ( level > -1000.0f ) {
+			float	sum = 0.0f;
+			int		n = 0;
+
+			for ( j = Q_max( 0, i - syllable ) ; j <= Q_min( count - 1, i + syllable ) ; j++ ) {
+				if ( db[j] > -1000.0f ) {
+					sum += db[j];
+					n++;
+				}
+			}
+			level += LIP_CONTRAST * (level - sum / n);
+		}
+
+		const float open = Com_Clamp( 0.0f, 1.0f, (level + LIP_RANGE_DB) / (LIP_RANGE_DB + LIP_HEADROOM_DB) );
+		sfx->lipEnvelope[i] = (byte)(open * 255.0f + 0.5f);
+	}
+
+	Z_Free( mid );
+}
+
 /*
 ==============
 S_LoadSound
@@ -912,6 +1056,17 @@ static qboolean S_LoadSound_Actual( sfx_t *sfx )
 			{
 //				Com_DPrintf("(Keeping file \"%s\" as MP3)\n",sLoadName);
 
+				if ( S_IsLipSyncSound( sfx ) ) {
+					// streamed voices are decoded once more here for their lip envelope
+					byte *pbPCM = (byte *)Z_Malloc( iRawPCMDataSize + 2304, TAG_TEMP_WORKSPACE, qfalse );
+					const int iBytes = MP3_UnpackRawPCM( sLoadName, data, size, pbPCM, qfalse );
+
+					MP3_FakeUpWAVInfo( sLoadName, data, size, iBytes,
+						info.format, info.rate, info.width, info.channels, info.samples, info.dataofs, qfalse );
+					S_BuildLipEnvelope( sfx, (short *)pbPCM, iBytes / 2, info.rate );
+					Z_Free( pbPCM );
+				}
+
 #ifdef USE_OPENAL
 				if (s_UseOpenAL)
 				{
@@ -971,6 +1126,10 @@ static qboolean S_LoadSound_Actual( sfx_t *sfx )
 							}
 						}
 #endif
+
+						if ( S_IsLipSyncSound( sfx ) ) {
+							S_BuildLipEnvelope( sfx, sfx->pSoundData, sfx->iSoundLengthInSamples, dma.speed );
+						}
 
 						// Open AL
 #ifdef USE_OPENAL
@@ -1044,6 +1203,10 @@ static qboolean S_LoadSound_Actual( sfx_t *sfx )
 		sfx->iSoundLengthInSamples	 = info.samples;
 		sfx->pSoundData = NULL;
 		ResampleSfx( sfx, info.rate, info.width, data + info.dataofs );
+
+		if ( S_IsLipSyncSound( sfx ) ) {
+			S_BuildLipEnvelope( sfx, sfx->pSoundData, sfx->iSoundLengthInSamples, dma.speed );
+		}
 
 		// Open AL
 #ifdef USE_OPENAL

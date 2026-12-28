@@ -200,6 +200,7 @@ cvar_t *s_lip_threshold_1;
 cvar_t *s_lip_threshold_2;
 cvar_t *s_lip_threshold_3;
 cvar_t *s_lip_threshold_4;
+cvar_t *s_lipSync;
 cvar_t *s_mixahead;
 cvar_t *s_mixPreStep;
 cvar_t *s_mixPreStepAuto;
@@ -235,6 +236,7 @@ portable_samplepair_t	s_rawsamples[MAX_RAW_SAMPLES];
 vec3_t		s_entityPosition[MAX_GENTITIES];
 int			s_entityWavVol[MAX_GENTITIES];
 int			s_entityWavVol_back[MAX_GENTITIES];
+int			s_entityLipOpen[MAX_GENTITIES];	// 0 = none, else 1 + mouth openness 0-1000 (s_lipSync 1)
 
 int			s_numChannels;			// Number of AL Sources == Num of Channels
 
@@ -537,6 +539,7 @@ void S_Init( void ) {
 	s_lip_threshold_2   = Cvar_Get( "s_threshold2",        "4",       0 );
 	s_lip_threshold_3   = Cvar_Get( "s_threshold3",        "6",       0 );
 	s_lip_threshold_4   = Cvar_Get( "s_threshold4",        "8",       0 );
+	s_lipSync           = Cvar_Get( "s_lipSync",           "1",       CVAR_ARCHIVE_ND );	// 0 = original lip sync
 	s_mixahead          = Cvar_Get( "s_mixahead",          "0.2",     CVAR_ARCHIVE );
 	s_mixPreStep        = Cvar_Get( "s_mixPreStep",        "0.05",    CVAR_ARCHIVE );
 	s_mixPreStepAuto    = Cvar_Get( "s_mixPreStepAuto",    "1",       CVAR_ARCHIVE );	// 1 = shorten s_mixPreStep when the frame rate allows
@@ -682,6 +685,7 @@ void S_Init( void ) {
 
 		// clear out the lip synching override array
 		memset(s_entityWavVol, 0, sizeof(s_entityWavVol));
+		memset(s_entityLipOpen, 0, sizeof(s_entityLipOpen));
 
 		// These aren't really relevant for Open AL, but for completeness ...
 		dma.speed = 22050;
@@ -1847,6 +1851,7 @@ void S_ClearSoundBuffer( void ) {
 	memset( s_channels, 0, sizeof( s_channels ) );
 	// clear out the lip synching override array
 	memset(s_entityWavVol, 0,sizeof(s_entityWavVol));
+	memset(s_entityLipOpen, 0, sizeof(s_entityLipOpen));
 #endif
 	s_rawend = 0;
 
@@ -1956,6 +1961,7 @@ void S_StopSounds(void)
 
 	// clear out the lip synching override array
 	memset(s_entityWavVol, 0,sizeof(s_entityWavVol));
+	memset(s_entityLipOpen, 0, sizeof(s_entityLipOpen));
 
 	S_ClearSoundBuffer ();
 }
@@ -2798,6 +2804,36 @@ qboolean S_ScanChannelStarts( void ) {
 // this is now called AFTER the DMA painting, since it's only the painter calls that cause the MP3s to be unpacked,
 //	and therefore to have data readable by the lip-sync volume calc code.
 //
+// Mouth openness 0-1000 msec into a voice line, -1 before it's audible, -2 after it ends
+int S_LipOpenness( const sfx_t *sfx, int msec )
+{
+	if ( msec < 0 ) {
+		return -1;
+	}
+	const int i = msec / LIP_ENVELOPE_MS;
+	if ( i >= sfx->lipEnvelopeLen ) {
+		return -2;
+	}
+	const int next = sfx->lipEnvelope[Q_min( i + 1, sfx->lipEnvelopeLen - 1 )];
+	const int frac = msec - i * LIP_ENVELOPE_MS;
+	return (sfx->lipEnvelope[i] * (LIP_ENVELOPE_MS - frac) + next * frac) * 1000 / (255 * LIP_ENVELOPE_MS);
+}
+
+// VoiceVolume keeps its levels (-1 talking but silent, 0 not talking, 1-4 louder) for the game's other uses
+static void S_SetLipOpenness( int entnum, int openness )
+{
+	if ( openness == -2 ) {
+		s_entityWavVol[entnum] = 0;
+		s_entityLipOpen[entnum] = 0;
+	} else if ( openness < 50 ) {
+		s_entityWavVol[entnum] = -1;
+		s_entityLipOpen[entnum] = 1 + Q_max( 0, openness );
+	} else {
+		s_entityWavVol[entnum] = 1 + Q_min( 3, openness * 4 / 1000 );
+		s_entityLipOpen[entnum] = 1 + openness;
+	}
+}
+
 void S_DoLipSynchs( const int s_oldpaintedtime )
 {
 	channel_t		*ch;
@@ -2805,6 +2841,7 @@ void S_DoLipSynchs( const int s_oldpaintedtime )
 
 	// clear out the lip synching override array for this frame
 	memset(s_entityWavVol, 0,(MAX_GENTITIES * 4));
+	memset(s_entityLipOpen, 0, sizeof(s_entityLipOpen));
 
 	ch = s_channels;
 	for (i=0; i<MAX_CHANNELS ; i++, ch++) {
@@ -2819,10 +2856,15 @@ void S_DoLipSynchs( const int s_oldpaintedtime )
 		// what the amplitude is, stick it in a table, then return it
 		if ( ch->entchannel == CHAN_VOICE || ch->entchannel == CHAN_VOICE_ATTEN || ch->entchannel == CHAN_VOICE_GLOBAL )
 		{
+			if ( s_lipSync->integer && ch->thesfx->lipEnvelope ) {
+				// s_soundtime is the mixer's playback position
+				S_SetLipOpenness( ch->entnum, S_LipOpenness( ch->thesfx,
+					(int)(((int64_t)s_soundtime - ch->startSample) * 1000 / dma.speed) ) );
+			} else
 			// go away and work out amplitude for this sound we are playing right now.
 			s_entityWavVol[ ch->entnum ] = S_CheckAmplitude( ch, s_oldpaintedtime );
 			if ( s_show->integer == 3 ) {
-				Com_Printf( "(%i)%i %s vol = %i\n", ch->entnum, i, ch->thesfx->sSoundName, s_entityWavVol[ ch->entnum ] );
+				Com_Printf( "(%i)%i %s vol = %i open = %i\n", ch->entnum, i, ch->thesfx->sSoundName, s_entityWavVol[ ch->entnum ], s_entityLipOpen[ ch->entnum ] - 1 );
 			}
 		}
 	}
@@ -3773,6 +3815,31 @@ int S_MP3PreProcessLipSync(channel_t *ch, short *data)
 }
 
 
+// Time from a sound reaching the device to it being heard, from ALC_SOFT_device_clock
+static int S_OpenALLatencyMsec( void )
+{
+	typedef int64_t ALCint64SOFT;
+	typedef void (ALC_APIENTRY *getInteger64_t)( ALCdevice *device, ALCenum pname, ALCsizei size, ALCint64SOFT *values );
+	const ALCenum		ALC_DEVICE_LATENCY_SOFT = 0x1601;
+	static ALCdevice		*device;
+	static getInteger64_t	getInteger64;
+	ALCdevice			*current = alcGetContextsDevice( alcGetCurrentContext() );
+	ALCint64SOFT		latency = 0;
+
+	if ( current != device ) {
+		device = current;
+		getInteger64 = NULL;
+		if ( device && alcIsExtensionPresent( device, "ALC_SOFT_device_clock" ) ) {
+			getInteger64 = (getInteger64_t)alcGetProcAddress( device, "alcGetInteger64vSOFT" );
+		}
+	}
+	if ( !getInteger64 ) {
+		return 0;
+	}
+	getInteger64( device, ALC_DEVICE_LATENCY_SOFT, 1, &latency );
+	return (int)(latency / 1000000);
+}
+
 void S_SetLipSyncs()
 {
 	int i;
@@ -3786,8 +3853,10 @@ void S_SetLipSyncs()
 #endif
 
 	currentTime = Sys_Milliseconds();
+	const int latency = s_lipSync->integer ? S_OpenALLatencyMsec() : 0;
 
 	memset(s_entityWavVol, 0, sizeof(s_entityWavVol));
+	memset(s_entityLipOpen, 0, sizeof(s_entityLipOpen));
 
 	ch = s_channels + 1;
 	for (i = 1; i < s_numChannels; i++, ch++)
@@ -3800,7 +3869,15 @@ void S_SetLipSyncs()
 			// Calculate how much time has passed since the sample was started
 			timePlayed = currentTime - ch->iStartTime;
 
-			if (ch->thesfx->eSoundCompressionMethod==ct_16)
+			if ( s_lipSync->integer && ch->thesfx->lipEnvelope )
+			{
+				S_SetLipOpenness( ch->entnum, S_LipOpenness( ch->thesfx, timePlayed - latency ) );
+				if ( s_show->integer == 3 )
+				{
+					Com_Printf( "(%i)%i %s vol = %i open = %i\n", ch->entnum, i, ch->thesfx->sSoundName, s_entityWavVol[ ch->entnum ], s_entityLipOpen[ ch->entnum ] - 1 );
+				}
+			}
+			else if (ch->thesfx->eSoundCompressionMethod==ct_16)
 			{
 				// There is a new computed lip-sync value every 1000 samples - so find out how many samples
 				// have been played and lookup the value in the lip-sync table
@@ -5287,6 +5364,10 @@ static int SND_MemUsed(sfx_t *sfx)
 		iSize += Z_Size(sfx->pMP3StreamHeader);
 	}
 
+	if (sfx->lipEnvelope) {
+		iSize += Z_Size(sfx->lipEnvelope);
+	}
+
 	return iSize;
 }
 
@@ -5332,6 +5413,12 @@ static int SND_FreeSFXMem(sfx_t *sfx)
 	}
 
 	sfx->bInMemory = false;
+
+	if (						sfx->lipEnvelope) {
+		iBytesFreed +=	Z_Free(	sfx->lipEnvelope );
+								sfx->lipEnvelope = NULL;
+								sfx->lipEnvelopeLen = 0;
+	}
 
 	if (						sfx->pMP3StreamHeader) {
 		iBytesFreed +=	Z_Free(	sfx->pMP3StreamHeader );

@@ -5386,6 +5386,49 @@ static void CG_G2SetHeadAnim( centity_t *cent, int anim )
 	}
 }
 
+// Frames into the humanoid FACE_TALK0-4 poses (five 2-frame anims back to back) for mouth openness 0-1:
+// 1-3 closed, 3.5-4.5 lips pushed forward, 5-7.5 teeth, 8 wide. Openness passes the pout quickly, ordinary
+// vowels show some teeth and only the loudest open wide.
+static const float lipFrames[][2] = { { 0.0f, 1.0f }, { 0.25f, 3.0f }, { 0.35f, 5.0f }, { 0.85f, 7.0f }, { 1.0f, 8.0f } };
+
+// Poses the mouth at an openness of 0-1000 on the talk poses, letting the renderer interpolate between frames
+static qboolean CG_G2SetHeadTalk( centity_t *cent, int openness )
+{
+	gentity_t			*gent = cent->gent;
+	const animation_t	*animations = level.knownAnimFileSets[gent->client->clientInfo.animFileIndex].animations;
+
+	for ( int i = FACE_TALK0 ; i <= FACE_TALK4 ; i++ )
+	{
+		if ( animations[i].numFrames != 2 || animations[i].firstFrame != animations[FACE_TALK0].firstFrame + (i - FACE_TALK0) * 2 )
+		{
+			return qfalse;
+		}
+	}
+
+	const float	open = Com_Clamp( 0.0f, 1.0f, openness / 1000.0f );
+	int			seg = 0;
+	while ( seg < 3 && open > lipFrames[seg + 1][0] )
+	{
+		seg++;
+	}
+	const float	t = (open - lipFrames[seg][0]) / (lipFrames[seg + 1][0] - lipFrames[seg][0]);
+	const float	frame = animations[FACE_TALK0].firstFrame + lipFrames[seg][1] + t * (lipFrames[seg + 1][1] - lipFrames[seg][1]);
+	const int	firstFrame = animations[FACE_TALK0].firstFrame;
+	const int	lastFrame = animations[FACE_TALK4].firstFrame + animations[FACE_TALK4].numFrames;
+
+	// paused so the pose holds, rather than playing on to the widest pose once speech stops setting it
+	gi.G2API_SetBoneAnimIndex( &gent->ghoul2[gent->playerModel], gent->faceBone,
+		firstFrame, lastFrame, BONE_ANIM_OVERRIDE_FREEZE, 1.0f, cg.time, frame, 0 );
+	gi.G2API_PauseBoneAnimIndex( &gent->ghoul2[gent->playerModel], gent->faceBone, cg.time );
+	if ( gent->headModel > 0 )
+	{
+		gi.G2API_SetBoneAnimIndex( &gent->ghoul2[gent->headModel], gent->headFaceBone,
+			firstFrame, lastFrame, BONE_ANIM_OVERRIDE_FREEZE, 1.0f, cg.time, frame, 0 );
+		gi.G2API_PauseBoneAnimIndex( &gent->ghoul2[gent->headModel], gent->headFaceBone, cg.time );
+	}
+	return qtrue;
+}
+
 static qboolean CG_G2PlayerHeadAnims( centity_t *cent )
 {
 	if(!ValidAnimFileIndex(cent->gent->client->clientInfo.animFileIndex))
@@ -5477,6 +5520,12 @@ static qboolean CG_G2PlayerHeadAnims( centity_t *cent )
 			}
 		}//talking
 	}//dead
+	if (anim >= FACE_TALK0 && anim <= FACE_TALK4 && gi.VoiceVolume[cent->gent->s.clientNum]
+		&& gi.VoiceOpenness && gi.VoiceOpenness[cent->gent->s.clientNum] > 0
+		&& CG_G2SetHeadTalk( cent, gi.VoiceOpenness[cent->gent->s.clientNum] - 1 ))
+	{
+		return qtrue;
+	}
 	if (anim != -1)
 	{
 		CG_G2SetHeadAnim( cent, anim );

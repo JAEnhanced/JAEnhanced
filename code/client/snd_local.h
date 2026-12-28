@@ -88,6 +88,9 @@ typedef struct sfx_s {
 #endif
 	char		*lipSyncData;
 
+	byte		*lipEnvelope;			// mouth openness 0-255 per LIP_ENVELOPE_MS of a voice line, for s_lipSync 1
+	int			lipEnvelopeLen;
+
 	struct sfx_s	*next;					// only used because of hash table when registering
 } sfx_t;
 
@@ -209,6 +212,11 @@ extern cvar_t *s_volumeVoice;
 wavinfo_t GetWavinfo (const char *name, byte *wav, int wavlength);
 
 qboolean S_LoadSound( sfx_t *sfx );
+
+#define LIP_ENVELOPE_MS	10
+extern cvar_t *s_lipSync;
+void S_BuildLipEnvelope( sfx_t *sfx, const short *pcm, int numSamples, int rate );
+int S_LipOpenness( const sfx_t *sfx, int msec );
 
 
 void S_PaintChannels(int endtime);

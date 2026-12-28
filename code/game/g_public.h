@@ -387,7 +387,8 @@ Ghoul2 Insert Start
 Ghoul2 Insert End
 */
 
-
+	// 0 = none, else 1 + mouth openness 0-1000 while VoiceVolume is set (s_lipSync 1)
+	int		*VoiceOpenness;
 } game_import_t;
 
 //
