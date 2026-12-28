@@ -406,6 +406,7 @@ float Con_FontScale(int iFontIndex);
 float Con_FontStrWidth(const char *psText, int iFontIndex, float fScale, float fAspect);
 void Con_GridFontLayout(int iFontIndex, float fCellWidth, float fCellHeight, float *pfScale, float *pfAspect, float *pfRise);
 qboolean Con_GridHasChar(byte ch);
+qboolean Con_FontIsMono(int iFontIndex);
 int Con_CharLength(const char *psText, int iLen, int iFontIndex);
 int Con_FitGlyph(const char *psChar, int iFontIndex, float fScale, float fCellWidth, float fLetterAspect, float fNaturalAspect, float *pfAspect, float *pfOffset);
 
@@ -417,7 +418,9 @@ typedef struct fieldFont_s {
 	float		scale, aspect, naturalAspect;
 	float		cell;	// width of a grid cell, in the units the font is measured in
 	float		rise;	// how far up the font goes to stand on the image's line
+	float		room;	// how many cells of text the field shows
 	qboolean	grid, image;
+	qboolean	mono;	// the font's own letters are all as wide as a cell
 } fieldFont_t;
 
 // Text on the console's grid: each character in the column that follows the one
@@ -453,7 +456,7 @@ static void Field_DrawGridded( const fieldFont_t *ff, const char *str, int curso
 			seq[advance] = 0;
 			float	fAspect = ff->aspect, fOffset = 0.0f;
 			int		columns = 1;
-			if ( *p & 0x80 ) {
+			if ( ( *p & 0x80 ) || !ff->mono ) {
 				columns = Con_FitGlyph( seq, iFont, ff->scale, ff->cell, ff->aspect, ff->naturalAspect, &fAspect, &fOffset );
 			}
 			SCR_DrawFontString( con.xadjust * (x + column * con.charWidth) + fOffset, con.yadjust * y - ff->rise, seq, colorWhite, iFont, -1, ff->scale, fAspect );
@@ -502,7 +505,7 @@ static float Field_CharCells( const fieldFont_t *ff, const char *p, int *advance
 // Goes by the width of the characters, as they can take several bytes each.
 static int Field_ClusterStart( const char *psBuffer, int iPos );
 static int Field_Scroll( field_t *edit, const fieldFont_t *ff, int *drawLen ) {
-	const float	room = edit->widthInChars - 1 + 0.1f;	// - 1 so there is always a space for the cursor
+	const float	room = ff->room + 0.1f;
 	const char	*buffer = edit->buffer;
 	const int	len = strlen( buffer );
 	const int	cursor = Com_Clampi( 0, len, edit->cursor );
@@ -563,12 +566,18 @@ void Field_VariableSizeDraw( field_t *edit, int x, int y, int size, qboolean sho
 	fieldFont_t		ff;
 
 	Com_Memset( &ff, 0, sizeof( ff ) );
+	ff.room = edit->widthInChars - 1;	// - 1 so there is always a space for the cursor
+	ff.mono = qtrue;
 	ff.cell = con.charWidth * con.xadjust;	// virtual units
 	ff.aspect = ff.naturalAspect = Con_FontAspect();
 	if ( small && ( fontMode == 2 || ( fontMode == 1 && cls.gridFont ) ) ) {
 		ff.font = ( fontMode == 2 ) ? cls.consoleFont : cls.gridFont;
 		ff.scale = Con_FontScale( ff.font );
 		ff.grid = qtrue;
+		ff.mono = Con_FontIsMono( ff.font );
+		if ( !ff.mono ) {
+			Con_GridFontLayout( ff.font, ff.cell, con.charHeight * con.yadjust, &ff.scale, &ff.aspect, &ff.rise );
+		}
 	} else if ( small && fontMode == 1 ) {
 		ff.font = cls.consoleFont;
 		ff.grid = ff.image = qtrue;
