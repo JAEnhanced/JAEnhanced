@@ -10081,6 +10081,26 @@ itemDef_t *Menu_SetPrevCursorItem(menuDef_t *menu)
 	return NULL;
 
 }
+// true if the bytes before pos are the start of a multi-byte UTF-8 character
+// that still lacks some of its continuation bytes
+static qboolean TextField_CharUnfinished( const char *text, int pos ) {
+	int have = 1, need;
+
+	while ( have < 4 && pos - have > 0 && Q_UTF8_IsContinuationByte( (byte)text[pos - have] ) ) {
+		have++;
+	}
+	if ( pos - have < 0 ) {
+		return qfalse;
+	}
+	switch ( (byte)text[pos - have] >> 4 ) {
+	case 0xC: case 0xD:	need = 2; break;
+	case 0xE:			need = 3; break;
+	case 0xF:			need = 4; break;
+	default:			return qfalse;
+	}
+	return (qboolean)( have < need );
+}
+
 /*
 =================
 Item_TextField_HandleKey
@@ -10144,14 +10164,14 @@ qboolean Item_TextField_HandleKey(itemDef_t *item, int key)
 			if (!DC->getOverstrikeMode())
 			{
 				// maxChars may only be exceeded by continuation bytes, so a character is never cut in half
-				if (( len >= MAX_EDITFIELD - 1 ) || (editPtr->maxChars && len >= editPtr->maxChars && !Q_UTF8_IsContinuationByte((byte)key)))
+				if (( len >= MAX_EDITFIELD - 1 ) || (editPtr->maxChars && len >= editPtr->maxChars && !(Q_UTF8_IsContinuationByte((byte)key) && TextField_CharUnfinished(buff, item->cursorPos))))
 				{
 					return qtrue;
 				}
 			}
 			else
 			{
-				if (( len >= MAX_EDITFIELD - 1 ) || (editPtr->maxChars && item->cursorPos >= editPtr->maxChars && !Q_UTF8_IsContinuationByte((byte)key)))
+				if (( len >= MAX_EDITFIELD - 1 ) || (editPtr->maxChars && item->cursorPos >= editPtr->maxChars && !(Q_UTF8_IsContinuationByte((byte)key) && TextField_CharUnfinished(buff, item->cursorPos))))
 				{
 					return qtrue;
 				}
