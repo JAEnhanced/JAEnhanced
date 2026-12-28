@@ -40,13 +40,16 @@ It's based on OpenJK (so the code is released under the GPL and available at <ht
 -   **Saber ignition speed** - cg_ignitionSpeed scales saber ignition speed
 -   **Click-drag to rotate player model in customization screen - **To help with seeing your character more easily instead of waiting on it to rotate around again.
 -   **MP-style saber hilt list -** Lists lightsabers in the menu without the need for adding menu listings
+-   **Menu mods work together -** Every mod's own copy of ui/menus.txt or ui/ingame.txt is loaded, so menu mods only need to list their own menus and no longer replace each other's. **ui_mergeMenuLists 0** goes back to loading only one.
 -   **rend2 renderer (optional) -** An alternative renderer with HDR, PBR materials, SMAA, sun shadows, volumetric fog and more. Select it in Setup > Video > Renderer, or with **cl_renderer rdcustomsp-rend2** and a restart (**cl_renderer rdcustomsp-vanilla** goes back to the default renderer). RGB sabers, custom saber skins, headswaps and **r_ratioFix** work with it.
 -   **EAX on every platform -** OpenAL Soft with EAX is included on Windows, macOS and Linux, with a portable EAX Manager that reads the stock .eal environment files. Turn it on with the EAX option in the sound menu or **s_UseOpenAL 1**, then restart.
+-   **External EAX Manager -** **s_externalEaxMan 1** and a sound restart uses a separate EAX Manager library from the game folder instead of the built-in one: EaxMan.dll (32-bit Windows), EaxMan64.dll (64-bit Windows), EaxMan.dylib (macOS) or EaxMan.so (Linux). It falls back to the built-in one if the library is missing.
 -   **Mute when unfocused -** **snd_mute_losefocus** (on by default) mutes the game when you alt-tab or minimise.
 -   **Realistic dismemberment -** **g_dismemberRealistic 1** makes saber kills cut where the saber hit, without the damage changes of g_saberMoreRealistic 2. **2** also cuts corpses where they're hit. With it on, **g_dismemberProbabilities** is the percent chance per kill (0 or 100 = always). The Dismemberment presets in the menu use it.
 -   **Difficulty -** **g_spskill** is limited to 0-2, because 3 removed enemies and breakables from levels. Jedi Master is Jedi Knight with half health, as in the stock game, and has its own toggle in the setup menu.
 -   **Widescreen FOV -** **cg_fovAspectAdjust** is on by default, so the field of view isn't cut off at the top and bottom on widescreen displays.
 -   **Menu cursor speed -** The menu cursor moves at the same speed as the desktop cursor at any resolution. **cl_mouseAspectScaling 0** restores the old speed.
+-   **English fallback for translations -** With the game in another language, text that hasn't been translated shows in English instead of being blank.
 -   **Dynamic glow scale -** With **r_DynamicGlowWidth 0** or **r_DynamicGlowHeight 0**, the glow buffer is **r_DynamicGlowScale** (default 0.25) times the screen size, for sharper glow at high resolutions. Vanilla renderer only.
 -   **r_mode -2 is now default -** sets the game to the monitor's native resolution at launch. Change back to r_mode -1 to use windowed mode.
 -   **Widescreen HUD fix -** Fixes the HUD to support widescreen resolutions without stretching the HUD elements, default to on. **r_ratioFix**.
