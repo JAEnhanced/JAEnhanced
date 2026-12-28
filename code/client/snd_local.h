@@ -214,6 +214,7 @@ wavinfo_t GetWavinfo (const char *name, byte *wav, int wavlength);
 qboolean S_LoadSound( sfx_t *sfx );
 
 #define LIP_ENVELOPE_MS	10
+#define LIP_LEAD_MS		20	// makes up for the time a frame takes to reach the screen
 extern cvar_t *s_lipSync;
 void S_BuildLipEnvelope( sfx_t *sfx, const short *pcm, int numSamples, int rate );
 int S_LipOpenness( const sfx_t *sfx, int msec );

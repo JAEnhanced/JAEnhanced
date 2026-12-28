@@ -2804,15 +2804,19 @@ qboolean S_ScanChannelStarts( void ) {
 // this is now called AFTER the DMA painting, since it's only the painter calls that cause the MP3s to be unpacked,
 //	and therefore to have data readable by the lip-sync volume calc code.
 //
-// Mouth openness 0-1000 msec into a voice line, -1 before it's audible, -2 after it ends
+// Mouth openness 0-1000 msec into a voice line, -1 before it opens, -2 after the line ends
 int S_LipOpenness( const sfx_t *sfx, int msec )
 {
+	if ( msec >= sfx->lipEnvelopeLen * LIP_ENVELOPE_MS ) {
+		return -2;
+	}
+	msec += LIP_LEAD_MS;
 	if ( msec < 0 ) {
 		return -1;
 	}
 	const int i = msec / LIP_ENVELOPE_MS;
 	if ( i >= sfx->lipEnvelopeLen ) {
-		return -2;
+		return 0;	// still talking, mouth already closed
 	}
 	const int next = sfx->lipEnvelope[Q_min( i + 1, sfx->lipEnvelopeLen - 1 )];
 	const int frac = msec - i * LIP_ENVELOPE_MS;
