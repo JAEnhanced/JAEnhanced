@@ -10109,12 +10109,22 @@ static int TextField_CharLength( const char *text ) {
 
 	if ( TextField_ReadsUTF8() ) {
 		Q_UTF8_ReadCharFromString( text, &advance );
+		if ( advance == 2 && Q_UTF8_IsCodepagePair( text ) ) {	// (or two codepage characters, that the renderer tells apart)
+			int drawn = 2;
+
+			ui.AnyLanguage_ReadCharFromString( (char *)text, &drawn, NULL );
+			if ( drawn == 1 ) {
+				advance = 1;
+			}
+		}
 	}
 	return advance;
 }
 
 static int TextField_PrevCharStart( const char *text, int pos ) {
-	return TextField_ReadsUTF8() ? Q_UTF8_PrevCharStart( text, pos ) : pos - 1;
+	const int start = TextField_ReadsUTF8() ? Q_UTF8_PrevCharStart( text, pos ) : pos - 1;
+
+	return ( pos - start == 2 && TextField_CharLength( text + start ) == 1 ) ? pos - 1 : start;
 }
 
 /*
